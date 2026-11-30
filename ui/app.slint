@@ -1,0 +1,1287 @@
+import { Button, LineEdit, ListView, ScrollView, Slider } from "std-widgets.slint";
+
+export struct TrackItem {
+    id: string,
+    title: string,
+    artists: string,
+    duration: string,
+    available: bool,
+    cover-uri: string,
+    // Заполняется только для строк на экране (см. src/covers.rs).
+    cover: image,
+    liked: bool,
+}
+
+export struct PlaylistItem {
+    title: string,
+    count: int,
+}
+
+export struct PinItem {
+    title: string,
+    subtitle: string,
+    cover: image,
+}
+
+// Артист или альбом в результатах поиска.
+export struct EntityItem {
+    title: string,
+    subtitle: string,
+    cover: image,
+    round: bool, // артисты — с круглой обложкой
+}
+
+// Закреп в боковой панели: обложка, название и тип (как в официальном клиенте).
+component PinRow inherits Rectangle {
+    in property <PinItem> item;
+    in property <bool> active;
+    callback clicked();
+    height: 44px;
+    border-radius: 6px;
+    background: root.active ? #2a2a2a : (ta.has-hover ? #1c1c1c : transparent);
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 16px; // место под полосу прокрутки
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: root.item.subtitle == "Артист" ? 16px : 4px;
+                background: #2a2a2a;
+                clip: true;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.item.cover;
+                    image-fit: cover;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.item.title;
+                color: root.active ? #ffffff : #d0d0d0;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.subtitle;
+                color: #7a7a7a;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// Строка артиста/альбома в поиске.
+component EntityRow inherits Rectangle {
+    in property <EntityItem> item;
+    callback clicked();
+    height: 60px;
+    border-radius: 6px;
+    background: ta.has-hover ? #242424 : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 24px; // место под полосу прокрутки
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 48px;
+                height: 48px;
+                border-radius: root.item.round ? 24px : 4px;
+                background: #2a2a2a;
+                clip: true;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.item.cover;
+                    image-fit: cover;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.item.title;
+                color: #ffffff;
+                font-size: 15px;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.subtitle;
+                color: #8a8a8a;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// Вкладка-«таблетка» в поиске.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    height: 30px;
+    min-width: label.preferred-width + 28px;
+    border-radius: 15px;
+    background: root.active ? #ffffff : (ta.has-hover ? #353535 : #262626);
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.active ? #000000 : #e0e0e0;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Кнопка «Закрепить» в заголовке списка (значок булавки).
+component PinButton inherits Rectangle {
+    in property <bool> pinned;
+    callback clicked();
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    background: ta.has-hover ? #333333 : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Path {
+        x: 8px;
+        y: 8px;
+        width: 20px;
+        height: 20px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.pinned ? #5ce07a : transparent;
+        stroke: root.pinned ? #5ce07a : (ta.has-hover ? #ffffff : #9a9a9a);
+        stroke-width: 1.7px;
+        commands: "M9 3 L15 3 L14 9 L18 13 L13 13 L12 21 L11 13 L6 13 L10 9 Z";
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    height: 34px;
+    border-radius: 6px;
+    background: root.active ? #2a2a2a : (ta.has-hover ? #1c1c1c : transparent);
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.text;
+        color: root.active ? #ffffff : #b3b3b3;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// Иконки рисуются векторно: программный рендерер не находит в шрифтах
+// символы ▶ / ❚❚ / 🔊 и молча их пропускает.
+component Icon inherits Rectangle {
+    in property <string> name; // "play" | "pause" | "prev" | "next"
+    in property <brush> tint: #ffffff;
+    if root.name == "play": Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M8 5 L19 12 L8 19 Z";
+    }
+    if root.name == "pause": Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M6 5 L10 5 L10 19 L6 19 Z M14 5 L18 5 L18 19 L14 19 Z";
+    }
+    if root.name == "prev": Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M6 5 L8 5 L8 19 L6 19 Z M19 5 L19 19 L9 12 Z";
+    }
+    if root.name == "next": Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M16 5 L18 5 L18 19 L16 19 Z M5 5 L15 12 L5 19 Z";
+    }
+}
+
+component RoundButton inherits Rectangle {
+    in property <string> icon;
+    in property <length> size: 36px;
+    in property <bool> primary;
+    callback clicked();
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.primary ? (ta.pressed ? #cfcfcf : #ffffff) : (ta.has-hover ? #333333 : transparent);
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Icon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.size * 0.5;
+        height: root.size * 0.5;
+        name: root.icon;
+        tint: root.primary ? #000000 : #ffffff;
+    }
+}
+
+component VolumeIcon inherits Rectangle {
+    in property <brush> tint: #b3b3b3;
+    in property <float> level: 1; // 0 — перечёркнут, ≤0.5 — одна волна, больше — две
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.tint;
+        commands: "M3 9 L7 9 L12 4 L12 20 L7 15 L3 15 Z";
+    }
+    if root.level > 0.001: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        commands: "M15.5 8.5 Q18 12 15.5 15.5";
+    }
+    if root.level > 0.5: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        commands: "M18 6 Q22.5 12 18 18";
+    }
+    if root.level <= 0.001: Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        commands: "M15 9 L21 15 M21 9 L15 15";
+    }
+}
+
+// Кнопка-переключатель режима: перемешивание или повтор.
+// Включена — зелёная с точкой снизу; `badge` — маленькая «1» для повтора трека.
+component ModeButton inherits Rectangle {
+    in property <string> icon; // "shuffle" | "repeat"
+    in property <bool> active;
+    in property <string> badge;
+    callback clicked();
+    width: 32px;
+    height: 36px;
+    border-radius: 6px;
+    background: ta.has-hover ? #333333 : transparent;
+    property <brush> tint: root.active ? #5ce07a : (ta.has-hover ? #ffffff : #8a8a8a);
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if root.icon == "shuffle": Path {
+        x: 6px;
+        y: 7px;
+        width: 20px;
+        height: 20px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        commands: "M3 7 L7 7 L15 17 L20 17 M3 17 L7 17 L15 7 L20 7 M17 4 L20 7 L17 10 M17 14 L20 17 L17 20";
+    }
+    if root.icon == "repeat": Path {
+        x: 6px;
+        y: 7px;
+        width: 20px;
+        height: 20px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.8px;
+        commands: "M4 12 L4 10 Q4 7 7 7 L19 7 M16 4 L19 7 L16 10 M20 12 L20 14 Q20 17 17 17 L5 17 M8 14 L5 17 L8 20";
+    }
+    if root.badge != "": Rectangle {
+        x: 19px;
+        y: 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: #5ce07a;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.badge;
+            color: #121212;
+            font-size: 9px;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if root.active: Rectangle {
+        x: (parent.width - 4px) / 2;
+        y: parent.height - 6px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: #5ce07a;
+    }
+}
+
+// Шестерёнка — открыть/закрыть настройки.
+component GearButton inherits Rectangle {
+    in property <bool> active;
+    callback clicked();
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+    background: root.active ? #2a2a2a : (ta.has-hover ? #1c1c1c : transparent);
+    property <brush> tint: root.active ? #ffffff : (ta.has-hover ? #ffffff : #9a9a9a);
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Path {
+        x: 7px;
+        y: 7px;
+        width: 20px;
+        height: 20px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.tint;
+        stroke-width: 1.6px;
+        commands: "M19.23 9.66 L21.86 10.36 L21.86 13.64 L19.23 14.34 L18.77 15.46 L20.14 17.81 L17.81 20.14 L15.46 18.77 L14.34 19.23 L13.64 21.86 L10.36 21.86 L9.66 19.23 L8.54 18.77 L6.19 20.14 L3.86 17.81 L5.23 15.46 L4.77 14.34 L2.14 13.64 L2.14 10.36 L4.77 9.66 L5.23 8.54 L3.86 6.19 L6.19 3.86 L8.54 5.23 L9.66 4.77 L10.36 2.14 L13.64 2.14 L14.34 4.77 L15.46 5.23 L17.81 3.86 L20.14 6.19 L18.77 8.54 Z M15 12 A3 3 0 1 1 9 12 A3 3 0 1 1 15 12 Z";
+    }
+}
+
+component HeartButton inherits Rectangle {
+    in property <bool> liked;
+    in property <length> size: 28px;
+    callback clicked();
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: ta.has-hover ? #333333 : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.size * 0.6;
+        height: root.size * 0.6;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.liked ? #ff4d6d : transparent;
+        stroke: root.liked ? #ff4d6d : (ta.has-hover ? #ffffff : #8a8a8a);
+        stroke-width: 1.6px;
+        commands: "M12 20.5 L10.6 19.2 C5.4 14.5 2 11.5 2 7.9 C2 4.9 4.4 2.5 7.4 2.5 C9.1 2.5 10.8 3.3 12 4.6 C13.2 3.3 14.9 2.5 16.6 2.5 C19.6 2.5 22 4.9 22 7.9 C22 11.5 18.6 14.5 13.4 19.2 Z";
+    }
+}
+
+// Кнопка окна в тайтлбаре: свернуть / развернуть / восстановить / закрыть.
+component WinButton inherits Rectangle {
+    in property <string> icon; // "min" | "max" | "restore" | "close"
+    callback clicked();
+    width: 46px;
+    background: ta.has-hover ? (root.icon == "close" ? (ta.pressed ? #b0101a : #e81123) : (ta.pressed ? #333333 : #262626)) : transparent;
+    property <brush> tint: ta.has-hover && root.icon == "close" ? #ffffff : #c8c8c8;
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 11px;
+        height: 11px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        stroke: root.tint;
+        stroke-width: 1px;
+        commands: root.icon == "min" ? "M1 6 L11 6"
+            : root.icon == "max" ? "M1.5 1.5 L10.5 1.5 L10.5 10.5 L1.5 10.5 Z"
+            : root.icon == "restore" ? "M3.5 1.5 L10.5 1.5 L10.5 8.5 M1.5 3.5 L8.5 3.5 L8.5 10.5 L1.5 10.5 Z"
+            : "M1.5 1.5 L10.5 10.5 M10.5 1.5 L1.5 10.5";
+    }
+}
+
+// Невидимая зона изменения размера у края окна без системной рамки.
+component ResizeEdge inherits TouchArea {
+    in property <int> dir; // 0 N, 1 S, 2 W, 3 E, 4 NW, 5 NE, 6 SW, 7 SE
+    callback start(int);
+    mouse-cursor: self.dir <= 1 ? MouseCursor.ns-resize
+        : self.dir <= 3 ? MouseCursor.ew-resize
+        : (self.dir == 4 || self.dir == 7) ? MouseCursor.nwse-resize
+        : MouseCursor.nesw-resize;
+    pointer-event(e) => {
+        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+            root.start(self.dir);
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "nibmym";
+    // Свой тайтлбар вместо системного (см. TitleBar ниже).
+    no-frame: true;
+    preferred-width: 1100px;
+    preferred-height: 720px;
+    min-width: 780px;
+    min-height: 480px;
+    background: #000000;
+    default-font-size: 14px;
+
+    in-out property <bool> win-maximized;
+    callback title-pressed();
+    callback minimize-window();
+    callback toggle-maximize();
+    callback close-window();
+    callback start-resize(int);
+
+    in-out property <bool> logged-in: false;
+    in-out property <bool> busy: false;
+    in-out property <string> account;
+    in-out property <string> status;
+    in-out property <string> list-title: "Мне нравится";
+    in-out property <int> active-nav: -1; // -1 лайки, -2 поиск, -3 волна, >=0 индекс плейлиста
+    in-out property <[TrackItem]> tracks;
+    in-out property <[PlaylistItem]> playlists;
+    in-out property <string> now-id;
+    in-out property <bool> now-liked;
+    in-out property <bool> shuffle;
+    in-out property <int> repeat-mode; // 0 выкл, 1 вся очередь, 2 один трек
+    in-out property <bool> settings-open;
+    // Экран входа: раскрыт ли запасной вход по токену.
+    in-out property <bool> token-login-open;
+    in-out property <[PinItem]> pins;
+    // Открытое можно закрепить (плейлист/альбом/артист) и закреплено ли уже.
+    in-out property <bool> view-pinnable;
+    in-out property <bool> view-pinned;
+    // Поиск: вкладки 0 — треки, 1 — артисты, 2 — альбомы.
+    in-out property <bool> search-mode;
+    in-out property <int> search-tab;
+    in-out property <[EntityItem]> found-artists;
+    in-out property <[EntityItem]> found-albums;
+    in-out property <[int]> found-counts: [0, 0, 0];
+    // Наведение на значок громкости в панели (выставляется изнутри панели).
+    in-out property <bool> vol-icon-hover;
+    // Таймлайн (плашка плеера): наведение, перетаскивание и показанная доля трека.
+    in-out property <bool> seek-hover;
+    in-out property <bool> seek-pressed;
+    in-out property <float> seek-frac;
+    // Точка под мышью, пока тянут линию таймлайна (пишется из обработчиков мыши).
+    in-out property <float> seek-drag-frac;
+    // Наведение на саму линию (зона перетаскивания у верхнего края плашки).
+    in-out property <bool> seek-line-hover;
+    in-out property <string> now-title: "Ничего не играет";
+    in-out property <string> now-artist;
+    in-out property <image> now-cover;
+    in-out property <bool> playing;
+    in-out property <bool> loading;
+    in-out property <float> position; // секунды
+    in-out property <float> duration; // секунды
+    in-out property <string> pos-text: "0:00";
+    in-out property <string> dur-text: "0:00";
+    in-out property <float> volume: 0.8;
+
+    callback login(string);
+    callback logout();
+    callback show-wave();
+    callback show-liked();
+    callback open-playlist(int);
+    callback search(string);
+    callback play-index(int);
+    callback toggle();
+    callback next();
+    callback prev();
+    callback seek(float);
+    callback set-volume(float);
+    callback import-login();
+    // Прокрутка списка: первая видимая строка и сколько строк видно (дробные).
+    callback list-scrolled(float, float);
+    callback toggle-like(int);
+    callback toggle-like-current();
+    callback toggle-shuffle();
+    callback cycle-repeat();
+    callback toggle-mute();
+    callback open-pin(int);
+    callback toggle-view-pin();
+    callback open-found(int, int); // вкладка, индекс
+    pure callback fmt-time(float) -> string;
+
+    // ---------- экран входа ----------
+    // ---------- тайтлбар ----------
+    Rectangle {
+        y: 0px;
+        width: parent.width;
+        height: 32px;
+        // Без заголовка: чёрная полоса сливается с фоном, остаются только кнопки окна.
+        background: #000000;
+        // Вся пустая часть полосы: перетаскивание окна, двойной клик — развернуть.
+        TouchArea {
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.title-pressed();
+                }
+            }
+        }
+        HorizontalLayout {
+            // Логотип — в левом верхнем углу, на одной линии с кнопками окна.
+            Rectangle { width: 14px; }
+            Text {
+                text: "nibmym";
+                font-size: 19px;
+                font-weight: 800;
+                color: #ffffff;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            WinButton {
+                icon: "min";
+                clicked => { root.minimize-window(); }
+            }
+            WinButton {
+                icon: root.win-maximized ? "restore" : "max";
+                clicked => { root.toggle-maximize(); }
+            }
+            WinButton {
+                icon: "close";
+                clicked => { root.close-window(); }
+            }
+        }
+    }
+
+    if !root.logged-in: Rectangle {
+        x: 10px;
+        y: 32px;
+        width: parent.width - 20px;
+        height: parent.height - 32px - 10px;
+        background: #181818;
+        border-radius: 14px;
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                // Основной путь — импорт входа из установленной Яндекс Музыки (primary),
+                // вход по токену — запасной (secondary, поле появляется по кнопке).
+                VerticalLayout {
+                    width: 360px;
+                    spacing: 12px;
+                    Text {
+                        text: "nibmym";
+                        font-size: 30px;
+                        font-weight: 800;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                    }
+                    Rectangle { height: 8px; }
+                    Button {
+                        primary: true;
+                        text: root.busy ? "Вхожу…" : "Войти через Яндекс Музыку";
+                        enabled: !root.busy;
+                        clicked => { root.import-login(); }
+                    }
+                    if !root.token-login-open: Button {
+                        text: "Войти с токеном";
+                        enabled: !root.busy;
+                        clicked => { root.token-login-open = true; }
+                    }
+                    if root.token-login-open: VerticalLayout {
+                        spacing: 8px;
+                        token := LineEdit {
+                            placeholder-text: "OAuth-токен";
+                            accepted(t) => { root.login(t); }
+                        }
+                        Button {
+                            text: root.busy ? "Проверяю…" : "Войти";
+                            enabled: !root.busy;
+                            clicked => { root.login(token.text); }
+                        }
+                    }
+                    Text {
+                        text: root.status;
+                        color: #ff7a7a;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- основной экран ----------
+    // Как в официальном клиенте: всё чёрное, а контент и плеер — светлее,
+    // на отдельных скруглённых плашках, поэтому окно не теряется на фоне.
+    if root.logged-in: HorizontalLayout {
+        y: 32px;
+        width: parent.width;
+        height: parent.height - 32px;
+
+            // боковая панель (на чёрном, во всю высоту)
+            Rectangle {
+                width: 250px;
+                background: #000000;
+                VerticalLayout {
+                    padding: 12px;
+                    padding-top: 6px;
+                    spacing: 6px;
+                    LineEdit {
+                        placeholder-text: "Поиск треков…";
+                        accepted(q) => {
+                            root.settings-open = false;
+                            root.search(q);
+                        }
+                    }
+                    NavItem {
+                        text: "〰  Моя волна";
+                        active: root.active-nav == -3 && !root.settings-open;
+                        clicked => {
+                            root.settings-open = false;
+                            root.show-wave();
+                        }
+                    }
+                    NavItem {
+                        text: "♥  Мне нравится";
+                        active: root.active-nav == -1 && !root.settings-open;
+                        clicked => {
+                            root.settings-open = false;
+                            root.show-liked();
+                        }
+                    }
+                    // Закреплённое и плейлисты — одна прокручиваемая колонка
+                    // (закрепов не больше 30, виртуализация не нужна).
+                    side-scroll := ScrollView {
+                        vertical-stretch: 1;
+                        content-width: self.visible-width;
+                        content-height: side-col.preferred-height;
+                        side-col := VerticalLayout {
+                            width: side-scroll.visible-width;
+                            spacing: 2px;
+                            if root.pins.length > 0: Text {
+                                text: "ЗАКРЕПЛЁННОЕ";
+                                color: #6f6f6f;
+                                font-size: 11px;
+                                height: 26px;
+                                vertical-alignment: center;
+                            }
+                            for p[i] in root.pins: PinRow {
+                                item: p;
+                                active: root.active-nav == 1000 + i && !root.settings-open;
+                                clicked => {
+                                    root.settings-open = false;
+                                    root.open-pin(i);
+                                }
+                            }
+                            Text {
+                                text: "ПЛЕЙЛИСТЫ";
+                                color: #6f6f6f;
+                                font-size: 11px;
+                                height: 26px;
+                                vertical-alignment: center;
+                            }
+                            for p[i] in root.playlists: NavItem {
+                                text: p.title + "  ·  " + p.count;
+                                active: root.active-nav == i && !root.settings-open;
+                                clicked => {
+                                    root.settings-open = false;
+                                    root.open-playlist(i);
+                                }
+                            }
+                        }
+                    }
+                    // Внизу слева: ник аккаунта и шестерёнка настроек.
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.account;
+                            color: #d0d0d0;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        GearButton {
+                            active: root.settings-open;
+                            clicked => { root.settings-open = !root.settings-open; }
+                        }
+                    }
+                }
+            }
+
+            // Правая колонка: плашка контента и плашка плеера.
+            VerticalLayout {
+            horizontal-stretch: 1;
+            padding-right: 10px;
+            padding-bottom: 10px;
+            spacing: 10px;
+            // Плашка контента: список треков или настройки. Список не пересоздаётся
+            // (только прячется), чтобы не терять прокрутку и загруженные обложки.
+            Rectangle {
+            vertical-stretch: 1;
+            background: #181818;
+            border-radius: 14px;
+            clip: true;
+            Rectangle {
+            visible: !root.settings-open;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: root.list-title;
+                        font-size: 24px;
+                        font-weight: 700;
+                        color: #ffffff;
+                        overflow: elide;
+                    }
+                    if root.view-pinnable: VerticalLayout {
+                        alignment: center;
+                        PinButton {
+                            pinned: root.view-pinned;
+                            clicked => { root.toggle-view-pin(); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        text: root.status;
+                        color: #b3b3b3;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        max-width: 420px;
+                    }
+                }
+                // Поиск: вкладки по типам результатов.
+                if root.search-mode: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Chip {
+                        text: "Треки · " + root.tracks.length;
+                        active: root.search-tab == 0;
+                        clicked => { root.search-tab = 0; }
+                    }
+                    Chip {
+                        text: "Артисты · " + root.found-counts[1];
+                        active: root.search-tab == 1;
+                        clicked => { root.search-tab = 1; }
+                    }
+                    Chip {
+                        text: "Альбомы · " + root.found-counts[2];
+                        active: root.search-tab == 2;
+                        clicked => { root.search-tab = 2; }
+                    }
+                }
+                if !root.search-mode || root.search-tab == 0: Text {
+                    text: root.tracks.length + " треков";
+                    color: #6f6f6f;
+                    font-size: 12px;
+                }
+                Rectangle {
+                vertical-stretch: 1;
+                if root.search-mode && root.search-tab != 0: ListView {
+                    width: parent.width;
+                    height: parent.height;
+                    for e[i] in (root.search-tab == 1 ? root.found-artists : root.found-albums): EntityRow {
+                        item: e;
+                        clicked => { root.open-found(root.search-tab, i); }
+                    }
+                }
+                ListView {
+                    // Список треков не пересоздаётся на вкладках поиска — только прячется.
+                    width: parent.width;
+                    height: parent.height;
+                    visible: !root.search-mode || root.search-tab == 0;
+                    // Высота строки 46px — та же, что у Rectangle ниже.
+                    changed content-y => { root.list-scrolled(-self.content-y / 46px, self.visible-height / 46px); }
+                    changed visible-height => { root.list-scrolled(-self.content-y / 46px, self.visible-height / 46px); }
+                    for t[i] in root.tracks: Rectangle {
+                        height: 46px;
+                        border-radius: 6px;
+                        background: t.id == root.now-id ? #1e3626 : (row.has-hover ? #242424 : transparent);
+                        // Только подсветка при наведении; запуск — значком на обложке.
+                        row := TouchArea { }
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 24px; // место под полосу прокрутки — она не закрывает длительность
+                            spacing: 12px;
+                            Text {
+                                width: 32px;
+                                text: i + 1;
+                                color: #6f6f6f;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 36px;
+                                    height: 36px;
+                                    border-radius: 4px;
+                                    background: #2a2a2a;
+                                    clip: true;
+                                    Image {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        source: t.cover;
+                                        image-fit: cover;
+                                    }
+                                    // Значок поверх обложки: при наведении на строку и у текущего трека.
+                                    if row.has-hover || play-ta.has-hover || t.id == root.now-id: Rectangle {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        background: play-ta.has-hover ? #000000b0 : #00000080;
+                                        Icon {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: play-ta.has-hover ? 20px : 16px;
+                                            height: self.width;
+                                            name: t.id == root.now-id && root.playing ? "pause" : "play";
+                                            tint: t.id == root.now-id && !play-ta.has-hover ? #5ce07a : #ffffff;
+                                        }
+                                    }
+                                    play-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.play-index(i); }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text {
+                                    text: t.title;
+                                    color: !t.available ? #5a5a5a : (t.id == root.now-id ? #5ce07a : #ffffff);
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: t.artists;
+                                    color: #8a8a8a;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                HeartButton {
+                                    liked: t.liked;
+                                    clicked => { root.toggle-like(i); }
+                                }
+                            }
+                            Text {
+                                width: 40px;
+                                text: t.duration;
+                                color: #8a8a8a;
+                                horizontal-alignment: right;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                }
+            }
+            }
+
+            // ---------- настройки ----------
+            if root.settings-open: VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                alignment: start;
+                Text {
+                    text: "Настройки";
+                    font-size: 24px;
+                    font-weight: 700;
+                    color: #ffffff;
+                }
+                Text {
+                    text: "АККАУНТ";
+                    color: #6f6f6f;
+                    font-size: 11px;
+                }
+                Text {
+                    text: root.account;
+                    color: #ffffff;
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: "Выйти из аккаунта";
+                        clicked => {
+                            root.settings-open = false;
+                            root.logout();
+                        }
+                    }
+                }
+            }
+            }
+
+        // плашка плеера — она же таймлайн (как в официальном клиенте): проигранная часть
+        // подсвечена светлее во всю высоту плашки, отдельной полоски нет.
+        // Перемотка: зажать мышь на пустом месте плашки и вести; применяется при отпускании.
+        player := Rectangle {
+            height: 86px;
+            background: #1c1c1c;
+            border-radius: 14px;
+            clip: true;
+            // Перетаскивание — только за линию у верхнего края (зона в «таймлайне при
+            // наведении» в конце файла); пока её тянут, заливка показывает точку под мышью.
+            property <float> shown-frac: root.seek-pressed ? root.seek-drag-frac
+                : (root.duration > 0 ? Math.min(1, root.position / root.duration) : 0);
+            // Линия, кружок и подсказка рисуются поверх окна — им нужна эта доля.
+            changed shown-frac => { root.seek-frac = self.shown-frac; }
+            init => { root.seek-frac = self.shown-frac; }
+            Rectangle {
+                x: 0px;
+                width: parent.width * player.shown-frac;
+                height: parent.height;
+                background: root.seek-pressed ? #333333 : (root.seek-hover ? #2c2c2c : #282828);
+            }
+            // Наведение на плашку только показывает линию (перемотки по плашке нет).
+            TouchArea {
+                changed has-hover => { root.seek-hover = self.has-hover; }
+            }
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 14px;
+                // Обложка и название рядом (отступ меньше, чем между остальными блоками).
+                // Левый и правый блоки одинаково «резиновые» (одна ширина и растяжение),
+                // поэтому кнопки всегда по центру плашки и ничего не вылезает за окно.
+                Rectangle {
+                horizontal-stretch: 1;
+                min-width: 150px;
+                preferred-width: 150px;
+                HorizontalLayout {
+                spacing: 10px;
+                Rectangle {
+                    width: 62px;
+                    height: 62px;
+                    border-radius: 4px;
+                    background: #2a2a2a;
+                    clip: true;
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.now-cover;
+                        image-fit: cover;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 40px;
+                    alignment: center;
+                    Text {
+                        text: root.now-title;
+                        color: #ffffff;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.loading ? "загрузка…" : root.now-artist;
+                        color: #8a8a8a;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+                }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 0;
+                    alignment: center;
+                    spacing: 4px;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 14px;
+                        ModeButton {
+                            icon: "shuffle";
+                            active: root.shuffle;
+                            clicked => { root.toggle-shuffle(); }
+                        }
+                        RoundButton {
+                            icon: "prev";
+                            clicked => { root.prev(); }
+                        }
+                        RoundButton {
+                            icon: root.playing ? "pause" : "play";
+                            primary: true;
+                            size: 40px;
+                            clicked => { root.toggle(); }
+                        }
+                        RoundButton {
+                            icon: "next";
+                            clicked => { root.next(); }
+                        }
+                        ModeButton {
+                            icon: "repeat";
+                            active: root.repeat-mode != 0;
+                            badge: root.repeat-mode == 2 ? "1" : "";
+                            clicked => { root.cycle-repeat(); }
+                        }
+                        // Лайк текущего трека. Без трека скрыт, но место держит — кнопки не прыгают.
+                        VerticalLayout {
+                            alignment: center;
+                            HeartButton {
+                                size: 32px;
+                                visible: root.now-id != "";
+                                liked: root.now-liked;
+                                clicked => { root.toggle-like-current(); }
+                            }
+                        }
+                    }
+                }
+                // Правая часть — той же «резиновой» ширины, что левая (см. выше).
+                // Громкость — только значок у правого края; ползунок всплывает над ним
+                // (см. конец файла: ширина 40px и отступ 12px должны совпадать с всплывашкой).
+                Rectangle {
+                horizontal-stretch: 1;
+                min-width: 150px;
+                preferred-width: 150px;
+                HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                // Время: при перемотке показывает точку под мышью.
+                Text {
+                    text: (root.seek-pressed ? root.fmt-time(root.duration * root.seek-drag-frac) : root.pos-text) + " / " + root.dur-text;
+                    color: root.seek-pressed ? #ffffff : #8a8a8a;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: 40px;
+                    vol-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { root.vol-icon-hover = self.has-hover; }
+                        clicked => { root.toggle-mute(); }
+                        scroll-event(e) => {
+                            root.set-volume(root.volume + (e.delta-y > 0 ? 0.05 : -0.05));
+                            accept
+                        }
+                    }
+                    VolumeIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 18px;
+                        height: 18px;
+                        level: root.volume;
+                        tint: vol-ta.has-hover ? #ffffff : #b3b3b3;
+                    }
+                }
+                }
+                }
+            }
+        }
+        }
+    }
+
+    // ---------- таймлайн при наведении ----------
+    // Как в официальном клиенте: тонкая линия по верхнему краю плашки плеера, кружок
+    // на текущей позиции и подсказка «время / длительность» над ним.
+    // Геометрия плашки: слева боковая панель 250px, справа и снизу отступ 10px, высота 86px.
+    seek-overlay := Rectangle {
+        property <length> left: 250px;
+        property <length> top: root.height - 10px - 86px;
+        property <length> w: root.width - 250px - 10px;
+        property <length> knob-x: self.left + self.w * root.seek-frac;
+        property <bool> shown: root.seek-hover || root.seek-pressed || root.seek-line-hover;
+        // Контейнер виден всегда, когда есть трек: иначе зона перетаскивания не ловила бы мышь.
+        visible: root.logged-in && root.duration > 0;
+        if seek-overlay.shown: Rectangle {
+            x: seek-overlay.left;
+            y: seek-overlay.top - (root.seek-line-hover || root.seek-pressed ? 2px : 1px);
+            width: seek-overlay.w * root.seek-frac;
+            height: root.seek-line-hover || root.seek-pressed ? 5px : 3px;
+            border-radius: self.height / 2;
+            background: #5ce07a;
+        }
+        if seek-overlay.shown: Rectangle {
+            property <length> d: root.seek-line-hover || root.seek-pressed ? 14px : 12px;
+            x: seek-overlay.knob-x - self.d / 2;
+            y: seek-overlay.top + 0.5px - self.d / 2;
+            width: self.d;
+            height: self.d;
+            border-radius: self.d / 2;
+            background: #5ce07a;
+        }
+        // Зона перетаскивания: полоса вдоль верхнего края плашки (8px над краем и 8px внутрь).
+        TouchArea {
+            x: seek-overlay.left;
+            y: seek-overlay.top - 8px;
+            width: seek-overlay.w;
+            height: 16px;
+            mouse-cursor: pointer;
+            changed has-hover => { root.seek-line-hover = self.has-hover; }
+            changed pressed => { root.seek-pressed = self.pressed; }
+            function track(x: length) {
+                root.seek-drag-frac = Math.max(0, Math.min(1, x / Math.max(1px, self.width)));
+            }
+            pointer-event(e) => {
+                if (e.button != PointerEventButton.left || root.duration <= 0) { return; }
+                if (e.kind == PointerEventKind.down) {
+                    self.track(self.mouse-x);
+                } else if (e.kind == PointerEventKind.up) {
+                    self.track(self.mouse-x);
+                    root.seek(root.duration * root.seek-drag-frac);
+                }
+            }
+            moved => {
+                if (self.pressed) { self.track(self.mouse-x); }
+            }
+        }
+        if seek-overlay.shown: tip := Rectangle {
+            width: tip-text.preferred-width + 16px;
+            height: 24px;
+            x: Math.max(seek-overlay.left, Math.min(seek-overlay.left + seek-overlay.w - self.width,
+                seek-overlay.knob-x - self.width / 2));
+            y: seek-overlay.top - 34px;
+            border-radius: 6px;
+            background: #2c2c2c;
+            drop-shadow-blur: 8px;
+            drop-shadow-color: #00000080;
+            tip-text := Text {
+                x: 8px;
+                y: (parent.height - self.height) / 2;
+                text: root.fmt-time(root.duration * root.seek-frac) + " / " + root.dur-text;
+                color: #ffffff;
+                font-size: 12px;
+            }
+        }
+    }
+
+    // ---------- всплывающий ползунок громкости ----------
+    // Капсула растёт вверх из значка и накрывает его, поэтому наведение не «рвётся»
+    // при переходе со значка на ползунок. Геометрия: плашка плеера 86px с отступом 10px от краёв окна, внутри отступ 12px, значок 40px.
+    vol-pop := Rectangle {
+        property <length> track-top: 16px;
+        property <length> track-h: 110px;
+        visible: root.logged-in && (root.vol-icon-hover || vol-pop-ta.has-hover || vol-pop-ta.pressed);
+        x: root.width - 10px - 12px - 40px;
+        y: root.height - 10px - 43px + 20px - 180px;
+        width: 40px;
+        height: 180px;
+        border-radius: 20px;
+        background: #2c2c2c;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000090;
+        // Дорожка и заполнение снизу вверх.
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: vol-pop.track-top;
+            width: 4px;
+            height: vol-pop.track-h;
+            border-radius: 2px;
+            background: #4a4a4a;
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: vol-pop.track-top + vol-pop.track-h * (1 - root.volume);
+            width: 4px;
+            height: vol-pop.track-h * root.volume;
+            border-radius: 2px;
+            background: #5ce07a;
+        }
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: vol-pop.track-top + vol-pop.track-h * (1 - root.volume) - 6px;
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            background: #ffffff;
+        }
+        Text {
+            y: vol-pop.track-top + vol-pop.track-h + 4px;
+            width: parent.width;
+            text: Math.round(root.volume * 100);
+            color: #8a8a8a;
+            font-size: 10px;
+            horizontal-alignment: center;
+        }
+        VolumeIcon {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - 20px - 9px;
+            width: 18px;
+            height: 18px;
+            level: root.volume;
+            tint: #ffffff;
+        }
+        vol-pop-ta := TouchArea {
+            mouse-cursor: pointer;
+            function set-from(y: length) {
+                root.set-volume(1 - (y - vol-pop.track-top) / vol-pop.track-h);
+            }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left
+                        && self.mouse-y < vol-pop.track-top + vol-pop.track-h + 10px) {
+                    self.set-from(self.mouse-y);
+                }
+            }
+            moved => {
+                if (self.pressed && self.pressed-y < vol-pop.track-top + vol-pop.track-h + 10px) {
+                    self.set-from(self.mouse-y);
+                }
+            }
+            clicked => {
+                // Клик по значку внизу капсулы — выключить/включить звук.
+                if (self.pressed-y >= vol-pop.track-top + vol-pop.track-h + 10px) {
+                    root.toggle-mute();
+                }
+            }
+            scroll-event(e) => {
+                root.set-volume(root.volume + (e.delta-y > 0 ? 0.05 : -0.05));
+                accept
+            }
+        }
+    }
+
+    // ---------- края для изменения размера (окно без системной рамки) ----------
+    // Поверх всего, по 5px; в развёрнутом окне не нужны.
+    if !root.win-maximized: ResizeEdge { dir: 0; x: 8px; y: 0px; width: parent.width - 16px; height: 5px; start(d) => { root.start-resize(d); } }
+    if !root.win-maximized: ResizeEdge { dir: 1; x: 8px; y: parent.height - 5px; width: parent.width - 16px; height: 5px; start(d) => { root.start-resize(d); } }
+    if !root.win-maximized: ResizeEdge { dir: 2; x: 0px; y: 8px; width: 5px; height: parent.height - 16px; start(d) => { root.start-resize(d); } }
+    if !root.win-maximized: ResizeEdge { dir: 3; x: parent.width - 5px; y: 8px; width: 5px; height: parent.height - 16px; start(d) => { root.start-resize(d); } }
+    if !root.win-maximized: ResizeEdge { dir: 4; x: 0px; y: 0px; width: 8px; height: 8px; start(d) => { root.start-resize(d); } }
+    if !root.win-maximized: ResizeEdge { dir: 5; x: parent.width - 8px; y: 0px; width: 8px; height: 8px; start(d) => { root.start-resize(d); } }
+    if !root.win-maximized: ResizeEdge { dir: 6; x: 0px; y: parent.height - 8px; width: 8px; height: 8px; start(d) => { root.start-resize(d); } }
+    if !root.win-maximized: ResizeEdge { dir: 7; x: parent.width - 8px; y: parent.height - 8px; width: 8px; height: 8px; start(d) => { root.start-resize(d); } }
+}
