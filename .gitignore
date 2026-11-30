@@ -6,3 +6,6 @@
 token
 session
 *.db
+
+# Готовые релизы (собираются release.ps1)
+/dist/
