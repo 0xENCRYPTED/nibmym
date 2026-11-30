@@ -1,0 +1,33 @@
+[package]
+name = "nibmym"
+version = "0.1.0"
+edition = "2021"
+description = "Лёгкий нативный клиент Яндекс Музыки на Rust + Slint"
+
+[dependencies]
+# unstable-winit-030 — доступ к окну winit: перетаскивание и изменение размера
+# окна без системной рамки (свой тайтлбар).
+slint = { version = "1.19", features = ["raw-window-handle-06", "unstable-winit-030"] }
+reqwest = { version = "0.12", features = ["blocking", "json", "gzip", "cookies"] }
+serde_json = "1"
+md5 = "0.7"
+rodio = "0.20"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+dirs = "6"
+anyhow = "1"
+souvlaki = "0.9"
+raw-window-handle = "0.6"
+# Импорт входа из установленного клиента (расшифровка его cookie-сессии).
+rusqlite = { version = "0.32", features = ["bundled"] }
+aes-gcm = "0.10"
+base64 = "0.22"
+windows-sys = { version = "0.59", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
