@@ -448,22 +448,33 @@ component WinButton inherits Rectangle {
 }
 
 // Невидимая зона изменения размера у края окна без системной рамки.
+// Растягивание делает Rust (ResizeOp в main.rs): начало, каждое движение, конец.
 component ResizeEdge inherits TouchArea {
     in property <int> dir; // 0 N, 1 S, 2 W, 3 E, 4 NW, 5 NE, 6 SW, 7 SE
     callback start(int);
+    callback drag();
+    callback end();
     mouse-cursor: self.dir <= 1 ? MouseCursor.ns-resize
         : self.dir <= 3 ? MouseCursor.ew-resize
         : (self.dir == 4 || self.dir == 7) ? MouseCursor.nwse-resize
         : MouseCursor.nesw-resize;
     pointer-event(e) => {
-        if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+        if (e.button != PointerEventButton.left) { return; }
+        if (e.kind == PointerEventKind.down) {
             root.start(self.dir);
+        } else if (e.kind == PointerEventKind.up) {
+            root.end();
         }
+    }
+    moved => {
+        if (self.pressed) { root.drag(); }
     }
 }
 
 export component AppWindow inherits Window {
     title: "nibmym";
+    // Значок окна (панель задач, Alt+Tab); тот же, что вшит в exe (см. build.rs).
+    icon: @image-url("../assets/icon.png");
     // Свой тайтлбар вместо системного (см. TitleBar ниже).
     no-frame: true;
     preferred-width: 1100px;
@@ -478,7 +489,9 @@ export component AppWindow inherits Window {
     callback minimize-window();
     callback toggle-maximize();
     callback close-window();
-    callback start-resize(int);
+    callback resize-begin(int);
+    callback resize-move();
+    callback resize-end();
 
     in-out property <bool> logged-in: false;
     in-out property <bool> busy: false;
@@ -1276,12 +1289,12 @@ export component AppWindow inherits Window {
 
     // ---------- края для изменения размера (окно без системной рамки) ----------
     // Поверх всего, по 5px; в развёрнутом окне не нужны.
-    if !root.win-maximized: ResizeEdge { dir: 0; x: 8px; y: 0px; width: parent.width - 16px; height: 5px; start(d) => { root.start-resize(d); } }
-    if !root.win-maximized: ResizeEdge { dir: 1; x: 8px; y: parent.height - 5px; width: parent.width - 16px; height: 5px; start(d) => { root.start-resize(d); } }
-    if !root.win-maximized: ResizeEdge { dir: 2; x: 0px; y: 8px; width: 5px; height: parent.height - 16px; start(d) => { root.start-resize(d); } }
-    if !root.win-maximized: ResizeEdge { dir: 3; x: parent.width - 5px; y: 8px; width: 5px; height: parent.height - 16px; start(d) => { root.start-resize(d); } }
-    if !root.win-maximized: ResizeEdge { dir: 4; x: 0px; y: 0px; width: 8px; height: 8px; start(d) => { root.start-resize(d); } }
-    if !root.win-maximized: ResizeEdge { dir: 5; x: parent.width - 8px; y: 0px; width: 8px; height: 8px; start(d) => { root.start-resize(d); } }
-    if !root.win-maximized: ResizeEdge { dir: 6; x: 0px; y: parent.height - 8px; width: 8px; height: 8px; start(d) => { root.start-resize(d); } }
-    if !root.win-maximized: ResizeEdge { dir: 7; x: parent.width - 8px; y: parent.height - 8px; width: 8px; height: 8px; start(d) => { root.start-resize(d); } }
+    if !root.win-maximized: ResizeEdge { dir: 0; x: 8px; y: 0px; width: parent.width - 16px; height: 5px; start(d) => { root.resize-begin(d); } drag => { root.resize-move(); } end => { root.resize-end(); } }
+    if !root.win-maximized: ResizeEdge { dir: 1; x: 8px; y: parent.height - 5px; width: parent.width - 16px; height: 5px; start(d) => { root.resize-begin(d); } drag => { root.resize-move(); } end => { root.resize-end(); } }
+    if !root.win-maximized: ResizeEdge { dir: 2; x: 0px; y: 8px; width: 5px; height: parent.height - 16px; start(d) => { root.resize-begin(d); } drag => { root.resize-move(); } end => { root.resize-end(); } }
+    if !root.win-maximized: ResizeEdge { dir: 3; x: parent.width - 5px; y: 8px; width: 5px; height: parent.height - 16px; start(d) => { root.resize-begin(d); } drag => { root.resize-move(); } end => { root.resize-end(); } }
+    if !root.win-maximized: ResizeEdge { dir: 4; x: 0px; y: 0px; width: 8px; height: 8px; start(d) => { root.resize-begin(d); } drag => { root.resize-move(); } end => { root.resize-end(); } }
+    if !root.win-maximized: ResizeEdge { dir: 5; x: parent.width - 8px; y: 0px; width: 8px; height: 8px; start(d) => { root.resize-begin(d); } drag => { root.resize-move(); } end => { root.resize-end(); } }
+    if !root.win-maximized: ResizeEdge { dir: 6; x: 0px; y: parent.height - 8px; width: 8px; height: 8px; start(d) => { root.resize-begin(d); } drag => { root.resize-move(); } end => { root.resize-end(); } }
+    if !root.win-maximized: ResizeEdge { dir: 7; x: parent.width - 8px; y: parent.height - 8px; width: 8px; height: 8px; start(d) => { root.resize-begin(d); } drag => { root.resize-move(); } end => { root.resize-end(); } }
 }

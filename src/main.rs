@@ -3,6 +3,7 @@
 mod api;
 mod cache;
 mod covers;
+mod debuglog;
 mod import;
 mod media;
 mod order;
@@ -442,6 +443,7 @@ fn main() -> Result<(), slint::PlatformError> {
     });
     ui.on_fmt_time(|s| fmt_secs(s).into());
     init_title_bar(&ui);
+    debuglog::log(format!("старт nibmym {}", env!("CARGO_PKG_VERSION")));
     let c = ctx.clone();
     ui.on_open_pin(move |i| open_pin(&c, i.max(0) as usize));
     let c = ctx.clone();
@@ -489,6 +491,164 @@ fn main() -> Result<(), slint::PlatformError> {
     res
 }
 
+/// HWND окна приложения (Windows).
+fn hwnd_of(w: &slint::Window) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let wh = w.window_handle();
+    let handle = wh.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get() as _),
+        _ => None,
+    }
+}
+
+/// Отдать мышь системе: перетащить окно (`HTCAPTION`) или потянуть за край (`HTTOP`, …).
+///
+/// Почему не `drag_window()` / `drag_resize_window()` из winit: они ставят внутренний
+/// флаг «идёт перетаскивание» и снимают его только по `WM_EXITSIZEMOVE`. Если Windows
+/// операцию не начала (например, растягивание развёрнутого окна или слишком быстрый
+/// клик), этот флаг залипает навсегда, и все следующие вызовы молча ничего не делают —
+/// окно перестаёт двигаться и растягиваться. Здесь то же самое делается напрямую,
+/// без флага.
+///
+/// Перед этим сами сообщаем Slint об отпускании кнопки: модальный цикл Windows его
+/// «съедает», и без этого Slint считал бы кнопку зажатой на заголовке/краю.
+/// Системную операцию запускаем следующим тиком — уже вне обработки текущего события.
+fn hand_mouse_to_system(ui: &AppWindow, what: &'static str, hit: u32) {
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::ZERO, move || {
+        let Some(ui) = weak.upgrade() else { return };
+        // Отпускание — в точке за пределами окна, затем «курсор ушёл из окна».
+        // В (0, 0) лежит уголок растягивания: Slint показывал бы его курсор всё
+        // перетаскивание. А отпускание в реальной точке курсора (над заголовком)
+        // ломало само перетаскивание. Точка вне окна не попадает ни в один элемент.
+        let rel = ui.window().dispatch_event_with_result(slint::platform::WindowEvent::PointerReleased {
+            position: slint::LogicalPosition::new(-1.0, -1.0),
+            button: slint::platform::PointerEventButton::Left,
+        });
+        let _ = ui.window().dispatch_event_with_result(slint::platform::WindowEvent::PointerExited);
+        let ok = hwnd_of(ui.window()).map(|hwnd| win_drag(hwnd, hit));
+        debuglog::log(format!("{what}: синтетическое отпускание = {rel:?}, WM_NCLBUTTONDOWN отправлен = {ok:?}"));
+    });
+}
+
+/// Минимальный размер окна в логических пикселях — как min-width/min-height в app.slint.
+const MIN_WIN_W: f32 = 780.0;
+const MIN_WIN_H: f32 = 480.0;
+
+/// Текущее растягивание окна за край.
+#[derive(Clone, Copy)]
+struct ResizeOp {
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    dir: i32, // 0 N, 1 S, 2 W, 3 E, 4 NW, 5 NE, 6 SW, 7 SE
+    rect: windows_sys::Win32::Foundation::RECT,
+    start: windows_sys::Win32::Foundation::POINT,
+    min_w: i32,
+    min_h: i32,
+}
+
+impl ResizeOp {
+    fn begin(w: &slint::Window, dir: i32) -> Option<Self> {
+        use windows_sys::Win32::Foundation::{POINT, RECT};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+        let hwnd = hwnd_of(w)?;
+        let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut start = POINT { x: 0, y: 0 };
+        unsafe {
+            if GetWindowRect(hwnd, &mut rect) == 0 || GetCursorPos(&mut start) == 0 {
+                return None;
+            }
+        }
+        let scale = w.scale_factor().max(0.01);
+        Some(Self {
+            hwnd,
+            dir,
+            rect,
+            start,
+            min_w: (MIN_WIN_W * scale).ceil() as i32,
+            min_h: (MIN_WIN_H * scale).ceil() as i32,
+        })
+    }
+
+    /// Новый прямоугольник по текущей позиции курсора.
+    fn apply(&self, _w: &slint::Window) {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+        let mut p = POINT { x: 0, y: 0 };
+        if unsafe { GetCursorPos(&mut p) } == 0 {
+            return;
+        }
+        let (dx, dy) = (p.x - self.start.x, p.y - self.start.y);
+        let r = self.rect;
+        let (mut l, mut t, mut rt, mut b) = (r.left, r.top, r.right, r.bottom);
+        let (left, right, top, bottom) = match self.dir {
+            0 => (false, false, true, false),
+            1 => (false, false, false, true),
+            2 => (true, false, false, false),
+            3 => (false, true, false, false),
+            4 => (true, false, true, false),
+            5 => (false, true, true, false),
+            6 => (true, false, false, true),
+            7 => (false, true, false, true),
+            _ => return,
+        };
+        if left {
+            l = (l + dx).min(rt - self.min_w);
+        }
+        if right {
+            rt = (rt + dx).max(l + self.min_w);
+        }
+        if top {
+            t = (t + dy).min(b - self.min_h);
+        }
+        if bottom {
+            b = (b + dy).max(t + self.min_h);
+        }
+        unsafe {
+            SetWindowPos(self.hwnd, std::ptr::null_mut(), l, t, rt - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
+
+/// Запуск системного перетаскивания/растягивания: то, что делает Windows при нажатии
+/// на заголовок или рамку обычного окна.
+fn win_drag(hwnd: windows_sys::Win32::Foundation::HWND, hit: u32) -> bool {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, PostMessageW, WM_NCLBUTTONDOWN};
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        ReleaseCapture();
+        // lParam — экранные координаты курсора, упакованные как MAKELPARAM(x, y).
+        let lparam = (((pt.y as i16 as u16 as u32) << 16) | (pt.x as i16 as u16 as u32)) as isize;
+        PostMessageW(hwnd, WM_NCLBUTTONDOWN, hit as usize, lparam) != 0
+    }
+}
+
+/// Развёрнуто ли окно — спрашиваем саму Windows (`IsZoomed`). Флаги Slint и winit
+/// не замечают, когда окно разворачивает система (прилипание к краю, Win+↑,
+/// стаскивание развёрнутого окна), и расходятся с реальностью.
+fn os_maximized(w: &slint::Window) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed;
+    match hwnd_of(w) {
+        Some(hwnd) => unsafe { IsZoomed(hwnd) != 0 },
+        None => w.is_maximized(),
+    }
+}
+
+/// Развернуть/восстановить окно средствами Windows — тоже мимо флагов winit:
+/// если флаг уже разошёлся с реальностью, winit посчитал бы, что менять нечего.
+fn os_set_maximized(w: &slint::Window, maximized: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_MAXIMIZE, SW_RESTORE};
+    match hwnd_of(w) {
+        Some(hwnd) => unsafe {
+            ShowWindow(hwnd, if maximized { SW_MAXIMIZE } else { SW_RESTORE });
+        },
+        None => w.set_maximized(maximized),
+    }
+}
+
 /// Свой тайтлбар: окно без системной рамки двигаем и растягиваем через winit.
 fn init_title_bar(ui: &AppWindow) {
     use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
@@ -497,10 +657,28 @@ fn init_title_bar(ui: &AppWindow) {
     use std::time::Instant;
 
     fn toggle_max(ui: &AppWindow) {
-        let m = !ui.window().is_maximized();
-        ui.window().set_maximized(m);
-        ui.set_win_maximized(m);
+        let m = !os_maximized(ui.window());
+        debuglog::log(format!("развернуть/восстановить → maximized={m}"));
+        os_set_maximized(ui.window(), m);
+        ui.set_win_maximized(os_maximized(ui.window()));
     }
+
+    // Значок «развернуть/восстановить» и края окна сверяем с реальным состоянием:
+    // при каждом изменении размера (ниже) и на всякий случай раз в 300 мс — Windows
+    // может развернуть окно сама (прилипание к краю, Win+↑) без понятного нам события.
+    let weak = ui.as_weak();
+    let sync = slint::Timer::default();
+    sync.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
+        if let Some(ui) = weak.upgrade() {
+            let m = os_maximized(ui.window());
+            if ui.get_win_maximized() != m {
+                debuglog::log(format!("сверка: окно развёрнуто={m} (значок обновлён)"));
+                ui.set_win_maximized(m);
+            }
+        }
+    });
+    // Таймер должен жить всё время работы приложения.
+    std::mem::forget(sync);
 
     // Двойной клик ловим сами: после drag_window() система забирает мышь,
     // и второй клик Slint как double-click не видит.
@@ -510,58 +688,112 @@ fn init_title_bar(ui: &AppWindow) {
         let Some(ui) = weak.upgrade() else { return };
         let now = Instant::now();
         if last_press.get().is_some_and(|t| now.duration_since(t) < Duration::from_millis(400)) {
+            debuglog::log("заголовок: двойной клик");
             last_press.set(None);
             toggle_max(&ui);
         } else {
+            debuglog::log("заголовок: нажатие → перетаскивание окна");
             last_press.set(Some(now));
-            ui.window().with_winit_window(|w| {
-                let _ = w.drag_window();
-            });
+            hand_mouse_to_system(&ui, "перетаскивание", windows_sys::Win32::UI::WindowsAndMessaging::HTCAPTION);
         }
     });
     let weak = ui.as_weak();
     ui.on_minimize_window(move || {
+        debuglog::log("кнопка: свернуть");
         if let Some(ui) = weak.upgrade() {
             ui.window().set_minimized(true);
         }
     });
     let weak = ui.as_weak();
     ui.on_toggle_maximize(move || {
+        debuglog::log("кнопка: развернуть/восстановить");
         if let Some(ui) = weak.upgrade() {
             toggle_max(&ui);
         }
     });
     let weak = ui.as_weak();
     ui.on_close_window(move || {
+        debuglog::log("кнопка: закрыть");
         if let Some(ui) = weak.upgrade() {
             let _ = ui.hide(); // цикл событий завершится, сеанс сохранится в main()
         }
     });
+    // Растягивание за край — своё, без системного цикла Windows (у окна без рамки он
+    // ненадёжен): при нажатии запоминаем прямоугольник окна и позицию курсора, на каждое
+    // движение мыши (пока кнопка зажата, края получают события и за пределами окна)
+    // сами выставляем новый размер. Всё в экранных координатах — окно может сдвигаться
+    // под курсором (верхний и левый края), это не мешает.
+    let op: Rc<Cell<Option<ResizeOp>>> = Rc::new(Cell::new(None));
     let weak = ui.as_weak();
-    ui.on_start_resize(move |dir| {
-        use winit::window::ResizeDirection as R;
+    let op_begin = op.clone();
+    ui.on_resize_begin(move |dir| {
         let Some(ui) = weak.upgrade() else { return };
-        let d = match dir {
-            0 => R::North,
-            1 => R::South,
-            2 => R::West,
-            3 => R::East,
-            4 => R::NorthWest,
-            5 => R::NorthEast,
-            6 => R::SouthWest,
-            7 => R::SouthEast,
-            _ => return,
-        };
-        ui.window().with_winit_window(|w| {
-            let _ = w.drag_resize_window(d);
-        });
+        if os_maximized(ui.window()) {
+            // Развёрнутое окно не растягивается; заодно чиним значок, если он разошёлся.
+            debuglog::log("край окна: окно развёрнуто — игнорирую");
+            ui.set_win_maximized(true);
+            return;
+        }
+        let begun = ResizeOp::begin(ui.window(), dir);
+        debuglog::log(format!("край окна {dir}: начало растягивания → {}", begun.is_some()));
+        op_begin.set(begun);
+    });
+    let weak = ui.as_weak();
+    let op_move = op.clone();
+    ui.on_resize_move(move || {
+        if let (Some(ui), Some(o)) = (weak.upgrade(), op_move.get()) {
+            o.apply(ui.window());
+        }
+    });
+    let op_end = op;
+    ui.on_resize_end(move || {
+        if op_end.take().is_some() {
+            debuglog::log("край окна: конец растягивания");
+        }
     });
     // Развернули через Win+↑ или прилипание к краю — обновить значок кнопки.
+    // С NIBMYM_DEBUG=1 здесь же пишется лог событий окна (см. debuglog.rs).
     let weak = ui.as_weak();
+    let last_move_log: Cell<Option<Instant>> = Cell::new(None);
     ui.window().on_winit_window_event(move |w, ev| {
-        if let winit::event::WindowEvent::Resized(_) = ev {
+        use winit::event::WindowEvent as E;
+        if let E::Resized(_) = ev {
             if let Some(ui) = weak.upgrade() {
-                ui.set_win_maximized(w.is_maximized());
+                ui.set_win_maximized(os_maximized(w));
+            }
+        }
+        if debuglog::enabled() {
+            let slint_state = || {
+                let s = w.size();
+                format!(
+                    "[slint: {}x{} физ., масштаб {:.2}, maximized slint={} система={}]",
+                    s.width,
+                    s.height,
+                    w.scale_factor(),
+                    w.is_maximized(),
+                    os_maximized(w)
+                )
+            };
+            match ev {
+                // Движение мыши — не чаще раза в 300 мс, иначе лог распухает.
+                E::CursorMoved { position, .. } => {
+                    let now = Instant::now();
+                    if last_move_log.get().is_none_or(|t| now.duration_since(t) > Duration::from_millis(300)) {
+                        last_move_log.set(Some(now));
+                        debuglog::log(format!("мышь: курсор {:.0},{:.0}", position.x, position.y));
+                    }
+                }
+                E::RedrawRequested => {}
+                E::MouseInput { state, button, .. } => {
+                    last_move_log.set(None); // следующий CursorMoved залогировать сразу
+                    debuglog::log(format!("мышь: {button:?} {state:?} {}", slint_state()));
+                }
+                E::ScaleFactorChanged { scale_factor, .. } => {
+                    debuglog::log(format!("МАСШТАБ изменился → {scale_factor} {}", slint_state()));
+                }
+                E::Resized(sz) => debuglog::log(format!("размер → {}x{} {}", sz.width, sz.height, slint_state())),
+                E::Moved(p) => debuglog::log(format!("окно сдвинуто → {},{}", p.x, p.y)),
+                other => debuglog::log(format!("событие: {other:?}")),
             }
         }
         EventResult::Propagate
