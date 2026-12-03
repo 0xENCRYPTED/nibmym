@@ -1,5 +1,11 @@
 import { Button, LineEdit, ListView, ScrollView, Slider } from "std-widgets.slint";
 
+// Исполнитель трека — кликабельное имя, ведёт на страницу артиста.
+export struct ArtistLink {
+    id: string,
+    name: string,
+}
+
 export struct TrackItem {
     id: string,
     title: string,
@@ -10,6 +16,29 @@ export struct TrackItem {
     // Заполняется только для строк на экране (см. src/covers.rs).
     cover: image,
     liked: bool,
+    // Пусто для треков из старого кэша — тогда показывается просто artists.
+    artist-links: [ArtistLink],
+}
+
+// Имя артиста-ссылка: при наведении светлеет, клик открывает страницу артиста.
+component ArtistLinkText inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 12px;
+    callback clicked();
+    preferred-width: label.preferred-width;
+    min-width: Math.min(label.preferred-width, 24px);
+    height: label.preferred-height;
+    label := Text {
+        width: parent.width;
+        text: root.text;
+        color: ta.has-hover ? #ffffff : #8a8a8a;
+        font-size: root.font-size;
+        overflow: elide;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 }
 
 export struct PlaylistItem {
@@ -29,6 +58,296 @@ export struct EntityItem {
     subtitle: string,
     cover: image,
     round: bool, // артисты — с круглой обложкой
+}
+
+// Полка на странице «Для вас и Тренды»: заголовок и ряд карточек.
+export struct ShelfItem {
+    title: string,
+    subtitle: string,
+    // Обычная полка — карточки; «Премьера» — треки (тогда cards пусто).
+    cards: [EntityItem],
+    tracks: [TrackItem],
+    // Есть плейлист, который открывается кликом по заголовку.
+    has-playlist: bool,
+}
+
+// Карточка альбома/плейлиста/артиста. Ширину задаёт полка (подгоняет под свою ширину);
+// обложка — квадрат на всю ширину за вычетом полей. Предел обложки — CARD_PX в main.rs.
+component Card inherits Rectangle {
+    in property <EntityItem> item;
+    callback clicked();
+    property <length> side: root.width - 16px;
+    height: root.side + 60px;
+    border-radius: 10px;
+    background: ta.has-hover ? #242424 : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        x: 8px;
+        y: 8px;
+        width: root.side;
+        height: root.side;
+        border-radius: root.item.round ? root.side / 2 : 6px;
+        background: #2a2a2a;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.item.cover;
+            image-fit: cover;
+        }
+    }
+    Text {
+        x: 8px;
+        y: root.side + 14px;
+        width: root.side;
+        text: root.item.title;
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 600;
+        overflow: elide;
+        horizontal-alignment: root.item.round ? center : left;
+    }
+    Text {
+        x: 8px;
+        y: root.side + 34px;
+        width: root.side;
+        text: root.item.subtitle;
+        color: #8a8a8a;
+        font-size: 12px;
+        overflow: elide;
+        horizontal-alignment: root.item.round ? center : left;
+    }
+}
+
+// Круглая кнопка-стрелка для листания полки.
+component ShelfArrow inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
+    background: !root.enabled ? transparent : (ta.has-hover ? #353535 : #262626);
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        text: root.glyph;
+        color: root.enabled ? #e0e0e0 : #4a4a4a;
+        font-size: 16px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Строка трека на полке-списке («Премьера»): обложка, название, исполнители, длительность.
+component ShelfTrackRow inherits Rectangle {
+    in property <TrackItem> track;
+    in property <bool> current;
+    callback clicked();
+    callback open-artist(string, string);
+    height: 56px;
+    border-radius: 6px;
+    background: root.current ? #1e3626 : (ta.has-hover ? #242424 : transparent);
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        x: 8px;
+        y: 6px;
+        width: 44px;
+        height: 44px;
+        border-radius: 4px;
+        background: #2a2a2a;
+        clip: true;
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.track.cover;
+            image-fit: cover;
+        }
+    }
+    Text {
+        x: 62px;
+        y: 9px;
+        width: root.width - 62px - 52px;
+        text: root.track.title;
+        color: !root.track.available ? #5a5a5a : (root.current ? #5ce07a : #ffffff);
+        font-size: 13px;
+        font-weight: 600;
+        overflow: elide;
+    }
+    if root.track.artist-links.length == 0: Text {
+        x: 62px;
+        y: 30px;
+        width: root.width - 62px - 52px;
+        text: root.track.artists;
+        color: #8a8a8a;
+        font-size: 12px;
+        overflow: elide;
+    }
+    if root.track.artist-links.length > 0: Rectangle {
+        x: 62px;
+        y: 30px;
+        width: root.width - 62px - 52px;
+        height: 16px;
+        clip: true;
+        HorizontalLayout {
+            alignment: start;
+            for a[j] in root.track.artist-links: HorizontalLayout {
+                if j > 0: Text {
+                    text: ", ";
+                    color: #8a8a8a;
+                    font-size: 12px;
+                }
+                ArtistLinkText {
+                    text: a.name;
+                    clicked => { root.open-artist(a.id, a.name); }
+                }
+            }
+        }
+    }
+    Text {
+        x: root.width - 52px;
+        width: 40px;
+        height: root.height;
+        text: root.track.duration;
+        color: #8a8a8a;
+        font-size: 12px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+// Полка на странице «Для вас и Тренды»: ряд карточек или (у «Премьеры») сетка треков
+// в три строки. Листается стрелками по целому экрану, боковым колесом мыши (наклон)
+// и Shift+колесом; обычное колесо прокручивает страницу.
+component Shelf inherits Rectangle {
+    in property <ShelfItem> shelf;
+    in property <string> now-id;
+    callback open(int);
+    callback play(int);
+    callback open-title();
+    callback open-artist(string, string);
+    property <bool> is-tracks: root.shelf.tracks.length > 0;
+    property <int> rows: 3;
+    property <length> row-h: 60px;
+    // Адаптивно: в ширину полки помещается целое число карточек (колонок треков),
+    // и они растягиваются, чтобы занять её без остатка. min-step — самая узкая
+    // карточка/колонка; шире — пока не влезет ещё одна. Если элементов меньше, чем
+    // влезает, тянутся они (но не шире max-step — иначе одна карточка на весь экран).
+    property <length> min-step: root.is-tracks ? 300px : 156px;
+    property <length> max-step: root.is-tracks ? 520px : 240px;
+    property <int> count: root.is-tracks ? Math.ceil(root.shelf.tracks.length / root.rows) : root.shelf.cards.length;
+    // Сколько элементов видно целиком (не меньше одного и не больше, чем есть).
+    property <int> fit: Math.max(1, Math.min(root.count, Math.floor(root.width / root.min-step)));
+    property <length> step: Math.min(root.width / root.fit, root.max-step);
+    property <length> content-w: root.count * root.step;
+    property <length> max-offset: Math.max(0px, root.content-w - root.width);
+    // Сдвиг ленты в элементах (дробный): при изменении ширины окна полка остаётся
+    // на тех же карточках. Колесо двигает плавно, стрелки — на экран, по границе.
+    // shown — сдвиг в пикселях, не дальше конца.
+    property <float> pos: 0;
+    property <length> shown: Math.min(root.pos * root.step, root.max-offset);
+    height: 42px + (root.is-tracks ? root.rows * root.row-h : root.step + 44px) + 6px;
+    HorizontalLayout {
+        y: 0px;
+        height: 36px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 10px;
+        title := Text {
+            text: root.shelf.title;
+            color: title-ta.has-hover ? #d0d0d0 : #ffffff;
+            font-size: 18px;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: elide;
+            // У «Премьеры» заголовок открывает плейлист целиком.
+            title-ta := TouchArea {
+                enabled: root.shelf.has-playlist;
+                mouse-cursor: root.shelf.has-playlist ? pointer : default;
+                clicked => { root.open-title(); }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.shelf.subtitle;
+            color: #7a7a7a;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.content-w > root.width: VerticalLayout {
+            alignment: center;
+            ShelfArrow {
+                glyph: "‹";
+                enabled: root.shown > 0.5px;
+                clicked => {
+                    root.pos = Math.max(0, Math.ceil(root.shown / root.step - 0.01) - root.fit);
+                }
+            }
+        }
+        if root.content-w > root.width: VerticalLayout {
+            alignment: center;
+            ShelfArrow {
+                glyph: "›";
+                enabled: root.shown < root.max-offset - 0.5px;
+                clicked => {
+                    root.pos = Math.min(root.max-offset / root.step, Math.floor(root.shown / root.step + 0.01) + root.fit);
+                }
+            }
+        }
+    }
+    Rectangle {
+        y: 42px;
+        height: root.height - 42px;
+        clip: true;
+        // Колесо над полкой: строки и карточки его не берут, событие доходит сюда.
+        TouchArea {
+            scroll-event(e) => {
+                // Наклон колеса (горизонтальная прокрутка тачпада тоже сюда).
+                if (e.delta-x != 0 && Math.abs(e.delta-x) >= Math.abs(e.delta-y)) {
+                    root.pos = Math.max(0px, Math.min(root.max-offset, root.shown - e.delta-x)) / root.step;
+                    return accept;
+                }
+                // Shift+колесо — как в браузере.
+                if (e.modifiers.shift && e.delta-y != 0) {
+                    root.pos = Math.max(0px, Math.min(root.max-offset, root.shown - e.delta-y)) / root.step;
+                    return accept;
+                }
+                return reject;
+            }
+            Rectangle {
+                x: -root.shown;
+                width: root.content-w;
+                height: parent.height;
+                animate x { duration: 180ms; easing: ease-out; }
+                for c[j] in root.shelf.cards: Card {
+                    x: j * root.step;
+                    y: 0px;
+                    width: root.step;
+                    item: c;
+                    clicked => { root.open(j); }
+                }
+                for t[j] in root.shelf.tracks: ShelfTrackRow {
+                    x: Math.floor(j / root.rows) * root.step;
+                    width: root.step - 8px;
+                    y: Math.mod(j, root.rows) * root.row-h;
+                    track: t;
+                    current: t.id == root.now-id;
+                    clicked => { root.play(j); }
+                    open-artist(id, name) => { root.open-artist(id, name); }
+                }
+            }
+        }
+    }
 }
 
 // Закреп в боковой панели: обложка, название и тип (как в официальном клиенте).
@@ -515,6 +834,11 @@ export component AppWindow inherits Window {
     // Поиск: вкладки 0 — треки, 1 — артисты, 2 — альбомы.
     in-out property <bool> search-mode;
     in-out property <int> search-tab;
+    // Страница «Для вас и Тренды»: названия вкладок, открытая вкладка и её полки.
+    in-out property <bool> landing-mode;
+    in-out property <[string]> landing-tabs;
+    in-out property <int> landing-tab;
+    in-out property <[ShelfItem]> shelves;
     in-out property <[EntityItem]> found-artists;
     in-out property <[EntityItem]> found-albums;
     in-out property <[int]> found-counts: [0, 0, 0];
@@ -530,6 +854,14 @@ export component AppWindow inherits Window {
     in-out property <bool> seek-line-hover;
     in-out property <string> now-title: "Ничего не играет";
     in-out property <string> now-artist;
+    // Первый исполнитель текущего трека — для перехода на его страницу из плеера.
+    in-out property <string> now-artist-id;
+    in-out property <string> now-artist-first;
+    // Страница артиста: карточка последнего релиза справа от треков.
+    in-out property <bool> release-visible;
+    in-out property <string> release-title;
+    in-out property <string> release-subtitle;
+    in-out property <image> release-cover;
     in-out property <image> now-cover;
     in-out property <bool> playing;
     in-out property <bool> loading;
@@ -562,6 +894,19 @@ export component AppWindow inherits Window {
     callback open-pin(int);
     callback toggle-view-pin();
     callback open-found(int, int); // вкладка, индекс
+    callback open-artist(string, string); // id, имя
+    callback open-release();
+    // Вкладка поиска выбрана вручную (запоминается в истории экранов).
+    callback search-tab-chosen(int);
+    // «Для вас и Тренды».
+    callback show-landing();
+    callback landing-tab-chosen(int);
+    callback open-card(int, int); // полка, карточка
+    callback play-shelf-track(int, int); // полка, трек
+    callback open-shelf-playlist(int);
+    // Назад/вперёд по экранам — боковые кнопки мыши (см. init_title_bar в main.rs).
+    callback nav-back();
+    callback nav-forward();
     pure callback fmt-time(float) -> string;
 
     // ---------- экран входа ----------
@@ -696,6 +1041,14 @@ export component AppWindow inherits Window {
                         }
                     }
                     NavItem {
+                        text: "✦  Для вас и Тренды";
+                        active: root.active-nav == -4 && !root.settings-open;
+                        clicked => {
+                            root.settings-open = false;
+                            root.show-landing();
+                        }
+                    }
+                    NavItem {
                         text: "♥  Мне нравится";
                         active: root.active-nav == -1 && !root.settings-open;
                         clicked => {
@@ -815,26 +1168,45 @@ export component AppWindow inherits Window {
                     Chip {
                         text: "Треки · " + root.tracks.length;
                         active: root.search-tab == 0;
-                        clicked => { root.search-tab = 0; }
+                        clicked => { root.search-tab = 0; root.search-tab-chosen(0); }
                     }
                     Chip {
                         text: "Артисты · " + root.found-counts[1];
                         active: root.search-tab == 1;
-                        clicked => { root.search-tab = 1; }
+                        clicked => { root.search-tab = 1; root.search-tab-chosen(1); }
                     }
                     Chip {
                         text: "Альбомы · " + root.found-counts[2];
                         active: root.search-tab == 2;
-                        clicked => { root.search-tab = 2; }
+                        clicked => { root.search-tab = 2; root.search-tab-chosen(2); }
                     }
                 }
-                if !root.search-mode || root.search-tab == 0: Text {
+                // «Для вас и Тренды»: вкладки.
+                if root.landing-mode && root.landing-tabs.length > 1: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for t[k] in root.landing-tabs: Chip {
+                        text: t;
+                        active: root.landing-tab == k;
+                        clicked => {
+                            if (root.landing-tab != k) {
+                                root.landing-tab = k;
+                                root.landing-tab-chosen(k);
+                            }
+                        }
+                    }
+                }
+                if (!root.search-mode || root.search-tab == 0) && !root.landing-mode: Text {
                     text: root.tracks.length + " треков";
                     color: #6f6f6f;
                     font-size: 12px;
                 }
-                Rectangle {
+                // Списки слева, справа — карточка последнего релиза (только на странице артиста).
+                HorizontalLayout {
                 vertical-stretch: 1;
+                spacing: 16px;
+                Rectangle {
+                horizontal-stretch: 1;
                 if root.search-mode && root.search-tab != 0: ListView {
                     width: parent.width;
                     height: parent.height;
@@ -843,11 +1215,33 @@ export component AppWindow inherits Window {
                         clicked => { root.open-found(root.search-tab, i); }
                     }
                 }
+                // Полок немного (до ~20), поэтому без виртуализации: так у каждой полки
+                // своё положение листания, и оно не переезжает на соседнюю при прокрутке.
+                if root.landing-mode: landing-scroll := ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    content-width: self.visible-width;
+                    content-height: landing-col.preferred-height;
+                    landing-col := VerticalLayout {
+                        width: landing-scroll.visible-width;
+                        padding-top: 8px;
+                        padding-right: 12px; // место под полосу прокрутки
+                        spacing: 12px;
+                        for s[i] in root.shelves: Shelf {
+                            shelf: s;
+                            now-id: root.now-id;
+                            open(j) => { root.open-card(i, j); }
+                            play(j) => { root.play-shelf-track(i, j); }
+                            open-title => { root.open-shelf-playlist(i); }
+                            open-artist(id, name) => { root.open-artist(id, name); }
+                        }
+                    }
+                }
                 ListView {
                     // Список треков не пересоздаётся на вкладках поиска — только прячется.
                     width: parent.width;
                     height: parent.height;
-                    visible: !root.search-mode || root.search-tab == 0;
+                    visible: (!root.search-mode || root.search-tab == 0) && !root.landing-mode;
                     // Высота строки 46px — та же, что у Rectangle ниже.
                     changed content-y => { root.list-scrolled(-self.content-y / 46px, self.visible-height / 46px); }
                     changed visible-height => { root.list-scrolled(-self.content-y / 46px, self.visible-height / 46px); }
@@ -910,11 +1304,33 @@ export component AppWindow inherits Window {
                                     color: !t.available ? #5a5a5a : (t.id == root.now-id ? #5ce07a : #ffffff);
                                     overflow: elide;
                                 }
-                                Text {
+                                // Исполнители: каждое имя — ссылка на страницу артиста.
+                                if t.artist-links.length == 0: Text {
                                     text: t.artists;
                                     color: #8a8a8a;
                                     font-size: 12px;
                                     overflow: elide;
+                                }
+                                if t.artist-links.length > 0: Rectangle {
+                                    // min-width 0: длинный список имён не раздвигает строку,
+                                    // а обрезается (clip) по ширине колонки.
+                                    min-width: 0px;
+                                    height: 16px;
+                                    clip: true;
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        for a[j] in t.artist-links: HorizontalLayout {
+                                            if j > 0: Text {
+                                                text: ", ";
+                                                color: #8a8a8a;
+                                                font-size: 12px;
+                                            }
+                                            ArtistLinkText {
+                                                text: a.name;
+                                                clicked => { root.open-artist(a.id, a.name); }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             VerticalLayout {
@@ -930,6 +1346,58 @@ export component AppWindow inherits Window {
                                 color: #8a8a8a;
                                 horizontal-alignment: right;
                                 vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                }
+                if root.release-visible: VerticalLayout {
+                    width: 220px;
+                    alignment: start;
+                    spacing: 8px;
+                    Text {
+                        text: "Последний релиз";
+                        color: #ffffff;
+                        font-size: 15px;
+                        font-weight: 700;
+                    }
+                    release-card := Rectangle {
+                        height: release-col.preferred-height + 24px;
+                        border-radius: 12px;
+                        background: release-ta.has-hover ? #262626 : #202020;
+                        release-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-release(); }
+                        }
+                        release-col := VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            Rectangle {
+                                width: 196px;
+                                height: 196px;
+                                border-radius: 8px;
+                                background: #2a2a2a;
+                                clip: true;
+                                Image {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    source: root.release-cover;
+                                    image-fit: cover;
+                                }
+                            }
+                            Text {
+                                text: root.release-title;
+                                color: #ffffff;
+                                font-size: 14px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                                max-height: 40px;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.release-subtitle;
+                                color: #8a8a8a;
+                                font-size: 12px;
                             }
                         }
                     }
@@ -1031,11 +1499,22 @@ export component AppWindow inherits Window {
                         font-weight: 600;
                         overflow: elide;
                     }
-                    Text {
+                    if root.loading || root.now-artist-id == "": Text {
                         text: root.loading ? "загрузка…" : root.now-artist;
                         color: #8a8a8a;
                         font-size: 12px;
                         overflow: elide;
+                    }
+                    // Клик по исполнителю — страница первого артиста трека.
+                    if !root.loading && root.now-artist-id != "": HorizontalLayout {
+                        alignment: start;
+                        ArtistLinkText {
+                            text: root.now-artist;
+                            clicked => {
+                                root.settings-open = false;
+                                root.open-artist(root.now-artist-id, root.now-artist-first);
+                            }
+                        }
                     }
                 }
                 }

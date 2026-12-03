@@ -108,10 +108,31 @@ pub fn fetch_thumb(api: &Api, uri: &str, cancelled: &dyn Fn() -> bool) -> Option
     None
 }
 
+/// Обложка карточки на странице «Для вас и Тренды». Качаем 200×200 (дисковый кэш
+/// тот же) и сразу ужимаем до `side` пикселей — размера карточки с учётом масштаба
+/// экрана: в памяти держим не больше, чем видно.
+pub fn fetch_card(api: &Api, uri: &str, side: u32, cancelled: &dyn Fn() -> bool) -> Option<Px> {
+    const SIZE: &str = "200x200";
+    if let Some(bytes) = crate::cache::read_cover(uri, SIZE) {
+        match decode_to(&bytes, side) {
+            Some(px) => return Some(px),
+            None => crate::cache::drop_cover(uri, SIZE),
+        }
+    }
+    let bytes = api.download(&api::cover_url(uri, SIZE), MAX_THUMB_BYTES, cancelled).ok()?;
+    let px = decode_to(&bytes, side)?;
+    crate::cache::write_cover(uri, SIZE, &bytes);
+    Some(px)
+}
+
 fn decode(bytes: &[u8]) -> Option<Px> {
+    decode_to(bytes, MAX_THUMB_SIDE)
+}
+
+fn decode_to(bytes: &[u8], side: u32) -> Option<Px> {
     let mut img = image::load_from_memory(bytes).ok()?;
-    if img.width() > MAX_THUMB_SIDE || img.height() > MAX_THUMB_SIDE {
-        img = img.thumbnail(MAX_THUMB_SIDE, MAX_THUMB_SIDE);
+    if img.width() > side || img.height() > side {
+        img = img.thumbnail(side, side);
     }
     let rgba = img.to_rgba8();
     Some(Px::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height()))

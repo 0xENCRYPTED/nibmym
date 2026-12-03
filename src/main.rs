@@ -18,7 +18,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{mpsc::Sender, Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 slint::include_modules!();
 
@@ -34,6 +34,7 @@ const WAVE_HISTORY_TRIM_AT: usize = 150;
 const NAV_LIKED: i32 = -1;
 const NAV_SEARCH: i32 = -2;
 const NAV_WAVE: i32 = -3;
+const NAV_LANDING: i32 = -4;
 /// Открыто из поиска — ни один пункт боковой панели не подсвечен.
 const NAV_NONE: i32 = -5;
 /// Закрепы подсвечиваются как NAV_PIN_BASE + индекс.
@@ -89,8 +90,28 @@ struct State {
     view_title: String,
     /// Артисты и альбомы последнего поиска (для клика по ним).
     search: Option<api::SearchResult>,
+    /// Последний релиз открытого артиста (карточка справа; клик открывает его).
+    artist_release: Option<api::Entity>,
     /// Громкость до выключения звука кликом по значку.
     unmuted_volume: f32,
+    /// Назад/вперёд по открытым экранам (боковые кнопки мыши).
+    history: History,
+
+    // --- «Для вас и Тренды» ---
+    /// Скелет и загруженные полки (только текст, без картинок) — чтобы переключение
+    /// вкладок и возврат на страницу не ходили в сеть каждый раз.
+    landing: Option<LandingCache>,
+    /// Полки, показанные сейчас (для клика по карточке).
+    landing_shown: Vec<api::Shelf>,
+    /// Последняя открытая вкладка страницы.
+    landing_tab: i32,
+}
+
+struct LandingCache {
+    at: Instant,
+    tabs: Vec<api::LandingTab>,
+    /// Полки по вкладкам; None — вкладка ещё не загружалась.
+    shelves: Vec<Option<Vec<(api::ShelfRef, api::Shelf)>>>,
 }
 
 /// Следующий трек очереди. В «Моей волне» перемешивание не действует
@@ -180,6 +201,7 @@ fn restore_last(ctx: &CtxRef) {
         (api, s.gen, s.liked.contains(base_id(&track.id)))
     };
     let (id, title, artists, dur) = (track.id.clone(), track.title.clone(), track.artists.clone(), track.duration_ms);
+    let (artist_id, artist_first) = first_artist(&track);
     let cover_big = track.cover_uri.as_deref().map(|u| api::cover_url(u, "400x400"));
     let pos = r.position;
     ui_do(ctx, move |ui| {
@@ -189,6 +211,8 @@ fn restore_last(ctx: &CtxRef) {
         ui.set_now_liked(liked);
         ui.set_now_title(title.into());
         ui.set_now_artist(artists.into());
+        ui.set_now_artist_id(artist_id.into());
+        ui.set_now_artist_first(artist_first.into());
         ui.set_playing(false);
         ui.set_position(pos);
         ui.set_duration(dur as f32 / 1000.0);
@@ -378,13 +402,37 @@ fn main() -> Result<(), slint::PlatformError> {
     let c = ctx.clone();
     ui.on_logout(move || logout(&c));
     let c = ctx.clone();
-    ui.on_show_wave(move || show_wave(&c));
+    ui.on_show_wave(move || visit(&c, Page::Wave));
     let c = ctx.clone();
-    ui.on_show_liked(move || show_liked(&c));
+    ui.on_show_liked(move || visit(&c, Page::Liked));
+    let c = ctx.clone();
+    ui.on_show_landing(move || {
+        let tab = c.state.lock().unwrap().landing_tab;
+        visit(&c, Page::Landing { tab })
+    });
+    let c = ctx.clone();
+    ui.on_landing_tab_chosen(move |tab| choose_landing_tab(&c, tab));
+    let c = ctx.clone();
+    ui.on_open_card(move |i, j| open_card(&c, i.max(0) as usize, j.max(0) as usize));
+    let c = ctx.clone();
+    ui.on_play_shelf_track(move |i, j| play_shelf_track(&c, i.max(0) as usize, j.max(0) as usize));
+    let c = ctx.clone();
+    ui.on_open_shelf_playlist(move |i| open_shelf_playlist(&c, i.max(0) as usize));
     let c = ctx.clone();
     ui.on_open_playlist(move |i| open_playlist(&c, i.max(0) as usize));
     let c = ctx.clone();
-    ui.on_search(move |q| search(&c, q.to_string()));
+    ui.on_search(move |q| {
+        let q = q.trim().to_string();
+        if !q.is_empty() {
+            visit(&c, Page::Search { q, tab: 0 });
+        }
+    });
+    let c = ctx.clone();
+    ui.on_search_tab_chosen(move |tab| remember_search_tab(&c, tab));
+    let c = ctx.clone();
+    ui.on_nav_back(move || go(&c, true));
+    let c = ctx.clone();
+    ui.on_nav_forward(move || go(&c, false));
     let c = ctx.clone();
     ui.on_play_index(move |i| {
         let i = i.max(0) as usize;
@@ -450,6 +498,10 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.on_toggle_view_pin(move || toggle_view_pin(&c));
     let c = ctx.clone();
     ui.on_open_found(move |tab, i| open_found(&c, tab, i.max(0) as usize));
+    let c = ctx.clone();
+    ui.on_open_artist(move |id, name| open_artist(&c, id.as_str(), name.to_string()));
+    let c = ctx.clone();
+    ui.on_open_release(move || open_artist_release(&c));
 
     // Медиаклавиши: HWND появляется только после того, как цикл событий создал окно.
     let c = ctx.clone();
@@ -654,7 +706,6 @@ fn init_title_bar(ui: &AppWindow) {
     use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
     use std::cell::Cell;
     use std::rc::Rc;
-    use std::time::Instant;
 
     fn toggle_max(ui: &AppWindow) {
         let m = !os_maximized(ui.window());
@@ -756,7 +807,25 @@ fn init_title_bar(ui: &AppWindow) {
     let weak = ui.as_weak();
     let last_move_log: Cell<Option<Instant>> = Cell::new(None);
     ui.window().on_winit_window_event(move |w, ev| {
-        use winit::event::WindowEvent as E;
+        use winit::event::{ElementState, MouseButton, WindowEvent as E};
+        // Боковые кнопки мыши — назад/вперёд по экранам, как в браузере. Ловим здесь,
+        // до Slint: иначе нажатие забирает TouchArea под курсором (строка списка и т. п.).
+        // Срабатываем на отпускание, как браузеры; нажатие тоже не пускаем в Slint.
+        if let E::MouseInput { state, button: b @ (MouseButton::Back | MouseButton::Forward), .. } = ev {
+            if *state == ElementState::Released {
+                if let Some(ui) = weak.upgrade() {
+                    let settings = ui.get_settings_open();
+                    ui.set_settings_open(false);
+                    // «Назад» из настроек просто закрывает их.
+                    match b {
+                        MouseButton::Back if !settings => ui.invoke_nav_back(),
+                        MouseButton::Forward => ui.invoke_nav_forward(),
+                        _ => {}
+                    }
+                }
+            }
+            return EventResult::PreventDefault;
+        }
         if let E::Resized(_) = ev {
             if let Some(ui) = weak.upgrade() {
                 ui.set_win_maximized(os_maximized(w));
@@ -894,6 +963,7 @@ struct RowData {
     available: bool,
     cover_uri: String,
     liked: bool,
+    artist_refs: Vec<(u64, String)>,
 }
 
 fn to_items(tracks: &[Track], liked: &HashSet<String>) -> Vec<RowData> {
@@ -907,8 +977,19 @@ fn to_items(tracks: &[Track], liked: &HashSet<String>) -> Vec<RowData> {
             available: t.available,
             cover_uri: t.cover_uri.clone().unwrap_or_default(),
             liked: liked.contains(base_id(&t.id)),
+            artist_refs: t.artist_refs.clone(),
         })
         .collect()
+}
+
+/// Ссылки на артистов для строки списка (кликабельные имена). Только в UI-потоке.
+fn artist_links(refs: &[(u64, String)]) -> ModelRc<ArtistLink> {
+    if refs.is_empty() {
+        return ModelRc::default();
+    }
+    let v: Vec<ArtistLink> =
+        refs.iter().map(|(id, name)| ArtistLink { id: id.to_string().into(), name: name.as_str().into() }).collect();
+    ModelRc::new(VecModel::from(v))
 }
 
 fn set_list(ctx: &Ctx, rows: Vec<RowData>) {
@@ -926,6 +1007,7 @@ fn set_list(ctx: &Ctx, rows: Vec<RowData>) {
                 cover_uri: r.cover_uri.into(),
                 cover: Image::default(),
                 liked: r.liked,
+                artist_links: artist_links(&r.artist_refs),
             })
             .collect();
         ui.set_tracks(ModelRc::new(VecModel::from(items)));
@@ -1057,7 +1139,7 @@ fn finish_login(ctx: &CtxRef, api: Api, uid: u64, login: String) {
     load_pins(ctx);
     load_likes(ctx);
     restore_last(ctx);
-    show_liked(ctx);
+    visit(ctx, Page::Liked);
 }
 
 /// Файл сохранённой сессии (cookie) — чтобы не импортировать при каждом запуске.
@@ -1145,6 +1227,7 @@ fn logout(ctx: &CtxRef) {
         ui.set_now_liked(false);
         ui.set_now_title("Ничего не играет".into());
         ui.set_now_artist("".into());
+        ui.set_now_artist_id("".into());
         ui.set_now_cover(Image::default());
         ui.set_position(0.0);
         ui.set_duration(0.0);
@@ -1178,6 +1261,8 @@ fn begin_view(ctx: &Ctx, title: String, nav: i32, is_wave: bool, entity: Option<
         s.view = Vec::new(); // старый список больше не нужен (очередь — отдельная копия)
         s.view_is_wave = is_wave;
         s.search = None;
+        s.artist_release = None;
+        s.landing_shown = Vec::new();
         s.view_title = title.clone();
         let pinned = entity.as_ref().is_some_and(|k| s.pins.iter().any(|p| &p.kind == k));
         s.view_entity = entity.clone();
@@ -1196,6 +1281,12 @@ fn begin_view(ctx: &Ctx, title: String, nav: i32, is_wave: bool, entity: Option<
         ui.set_search_tab(0);
         ui.set_found_artists(ModelRc::default());
         ui.set_found_albums(ModelRc::default());
+        // Карточка последнего релиза — только на странице артиста (см. open_entity).
+        ui.set_release_visible(false);
+        ui.set_release_cover(Image::default());
+        // Полки «Для вас и Тренды» с их обложками — только на своей странице.
+        ui.set_landing_mode(false);
+        ui.set_shelves(ModelRc::default());
     });
     vg
 }
@@ -1287,28 +1378,531 @@ fn show_liked(ctx: &CtxRef) {
 fn open_playlist(ctx: &CtxRef, i: usize) {
     let Some(pl) = ctx.state.lock().unwrap().playlists.get(i).cloned() else { return };
     let kind = api::PinKind::Playlist { uid: pl.owner_uid, kind: pl.kind };
-    show_tracks_of(ctx, pl.title.clone(), i as i32, Some(kind), move |api, _| api.playlist_tracks(&pl));
+    visit(ctx, Page::Entity { kind, title: pl.title, nav: i as i32 });
 }
 
 /// Открыть плейлист, альбом или артиста (из закрепов или поиска).
 fn open_entity(ctx: &CtxRef, kind: api::PinKind, title: String, nav: i32) {
     let k = kind.clone();
-    show_tracks_of(ctx, title.clone(), nav, Some(kind), move |api, _| match k {
+    show_tracks_of(ctx, title.clone(), nav, Some(kind.clone()), move |api, _| match k {
         api::PinKind::Playlist { uid, kind } => {
             api.playlist_tracks(&api::Playlist { owner_uid: uid, kind, title, track_count: 0 })
         }
         api::PinKind::Album(id) => api.album_tracks(id),
         api::PinKind::Artist(id) => api.artist_tracks(id),
     });
+    if let api::PinKind::Artist(id) = kind {
+        load_artist_release(ctx, id);
+    }
+}
+
+/// Карточка «Последний релиз» на странице артиста.
+fn load_artist_release(ctx: &CtxRef, artist_id: u64) {
+    let Some((api, _)) = api_of(ctx) else { return };
+    // begin_view уже отработал синхронно — это поколение текущей страницы артиста.
+    let vg = ctx.state.lock().unwrap().view_gen;
+    let c = ctx.clone();
+    thread::spawn(move || {
+        let stale = || c.state.lock().unwrap().view_gen != vg;
+        let Ok(Some(rel)) = api.artist_last_release(artist_id) else { return };
+        {
+            let mut s = c.state.lock().unwrap();
+            if s.view_gen != vg {
+                return;
+            }
+            s.artist_release = Some(rel.clone());
+        }
+        let (title, subtitle) = (rel.title.clone(), rel.subtitle.clone());
+        ui_do(&c, move |ui| {
+            ui.set_release_title(title.into());
+            ui.set_release_subtitle(subtitle.into());
+            ui.set_release_visible(true);
+        });
+        // Обложка 400×400 — карточка 196px, с запасом на масштаб 200 %.
+        let Some(uri) = rel.cover_uri else { return };
+        let Ok(bytes) = api.download(&api::cover_url(&uri, "400x400"), MAX_COVER_BYTES, &stale) else { return };
+        let Ok(img) = image::load_from_memory(&bytes) else { return };
+        let rgba = img.to_rgba8();
+        let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba.as_raw(), rgba.width(), rgba.height());
+        if !stale() {
+            ui_do(&c, move |ui| ui.set_release_cover(Image::from_rgba8(buf)));
+        }
+    });
+}
+
+/// Первый исполнитель трека: (id строкой, имя) — для ссылки в плеере; пусто, если id нет.
+fn first_artist(t: &Track) -> (String, String) {
+    t.artist_refs.first().map(|(id, n)| (id.to_string(), n.clone())).unwrap_or_default()
+}
+
+/// Клик по имени артиста (в строке трека или в плеере).
+fn open_artist(ctx: &CtxRef, id: &str, name: String) {
+    let Ok(id) = id.parse::<u64>() else { return };
+    visit(ctx, Page::Entity { kind: api::PinKind::Artist(id), title: name, nav: NAV_NONE });
+}
+
+/// Клик по карточке последнего релиза — открыть этот альбом/сингл.
+fn open_artist_release(ctx: &CtxRef) {
+    let rel = ctx.state.lock().unwrap().artist_release.clone();
+    if let Some(r) = rel {
+        visit(ctx, Page::Entity { kind: r.kind, title: r.title, nav: NAV_NONE });
+    }
+}
+
+// ---------------------------------------------------------------- история (назад/вперёд)
+
+/// Экран, который можно открыть заново из истории.
+#[derive(Clone, Debug, PartialEq)]
+enum Page {
+    Wave,
+    Liked,
+    /// «Для вас и Тренды»; `tab` — открытая вкладка.
+    Landing { tab: i32 },
+    /// `tab` — открытая вкладка результатов (треки/артисты/альбомы).
+    Search { q: String, tab: i32 },
+    /// Плейлист, альбом или артист; `nav` — что подсвечено в боковой панели.
+    Entity { kind: api::PinKind, title: String, nav: i32 },
+}
+
+impl Page {
+    /// Тот же экран (вкладка поиска и подсветка не в счёт).
+    fn same(&self, other: &Page) -> bool {
+        match (self, other) {
+            (Page::Search { q: a, .. }, Page::Search { q: b, .. }) => a == b,
+            (Page::Landing { .. }, Page::Landing { .. }) => true,
+            (Page::Entity { kind: a, .. }, Page::Entity { kind: b, .. }) => a == b,
+            _ => self == other,
+        }
+    }
+}
+
+/// Сколько экранов помнить в каждую сторону.
+const HISTORY_MAX: usize = 50;
+
+#[derive(Default)]
+struct History {
+    back: Vec<Page>,
+    fwd: Vec<Page>,
+    current: Option<Page>,
+}
+
+impl History {
+    /// Открыт новый экран: текущий уходит в «назад», «вперёд» сбрасывается
+    /// (как в браузере). Повторное открытие того же экрана историю не трогает.
+    fn visit(&mut self, page: Page) {
+        if !self.current.as_ref().is_some_and(|c| c.same(&page)) {
+            if let Some(cur) = self.current.take() {
+                self.back.push(cur);
+                if self.back.len() > HISTORY_MAX {
+                    self.back.remove(0);
+                }
+            }
+            self.fwd.clear();
+        }
+        self.current = Some(page);
+    }
+
+    /// Шаг назад (`back`) или вперёд; None — дальше идти некуда.
+    fn step(&mut self, back: bool) -> Option<Page> {
+        let History { back: b, fwd: f, current } = self;
+        let (from, to) = if back { (b, f) } else { (f, b) };
+        let page = from.pop()?;
+        if let Some(cur) = current.take() {
+            to.push(cur);
+        }
+        *current = Some(page.clone());
+        Some(page)
+    }
+}
+
+/// Открыть экран с записью в историю.
+fn visit(ctx: &CtxRef, page: Page) {
+    if api_of(ctx).is_none() {
+        return;
+    }
+    ctx.state.lock().unwrap().history.visit(page.clone());
+    show_page(ctx, page);
+}
+
+/// Боковые кнопки мыши: назад (`back`) или вперёд по истории экранов.
+fn go(ctx: &CtxRef, back: bool) {
+    if api_of(ctx).is_none() {
+        return;
+    }
+    let page = ctx.state.lock().unwrap().history.step(back);
+    if let Some(page) = page {
+        show_page(ctx, page);
+    }
+}
+
+/// Пользователь переключил вкладку поиска — запомнить, чтобы вернуться на неё же.
+fn remember_search_tab(ctx: &CtxRef, tab: i32) {
+    if let Some(Page::Search { tab: t, .. }) = &mut ctx.state.lock().unwrap().history.current {
+        *t = tab;
+    }
+}
+
+fn show_page(ctx: &CtxRef, page: Page) {
+    match page {
+        Page::Wave => show_wave(ctx),
+        Page::Liked => show_liked(ctx),
+        Page::Landing { tab } => show_landing(ctx, tab),
+        Page::Search { q, tab } => search(ctx, q, tab),
+        Page::Entity { kind, title, nav } => {
+            let nav = nav_for(ctx, &kind, nav);
+            open_entity(ctx, kind, title, nav)
+        }
+    }
+}
+
+/// Подсветка в боковой панели для экрана из истории: плейлисты и закрепы могли
+/// сдвинуться с тех пор (закрепили/открепили) — ищем по содержимому, а не по номеру.
+fn nav_for(ctx: &Ctx, kind: &api::PinKind, nav: i32) -> i32 {
+    let s = ctx.state.lock().unwrap();
+    let playlist = |i: usize| {
+        s.playlists.get(i).is_some_and(|p| &api::PinKind::Playlist { uid: p.owner_uid, kind: p.kind } == kind)
+    };
+    let pin = |i: usize| s.pins.get(i).is_some_and(|p| &p.kind == kind);
+    if nav >= NAV_PIN_BASE {
+        if pin((nav - NAV_PIN_BASE) as usize) {
+            return nav;
+        }
+        return (0..s.pins.len()).find(|&i| pin(i)).map_or(NAV_NONE, |i| NAV_PIN_BASE + i as i32);
+    }
+    if nav >= 0 {
+        if playlist(nav as usize) {
+            return nav;
+        }
+        return (0..s.playlists.len()).find(|&i| playlist(i)).map_or(NAV_NONE, |i| i as i32);
+    }
+    nav
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::{History, Page};
+
+    fn search(q: &str, tab: i32) -> Page {
+        Page::Search { q: q.into(), tab }
+    }
+
+    #[test]
+    fn back_and_forward_like_a_browser() {
+        let mut h = History::default();
+        h.visit(Page::Liked);
+        h.visit(Page::Wave);
+        h.visit(search("a", 0));
+        assert_eq!(h.step(true), Some(Page::Wave));
+        assert_eq!(h.step(true), Some(Page::Liked));
+        assert_eq!(h.step(true), None);
+        assert_eq!(h.step(false), Some(Page::Wave));
+        // Новый экран посреди истории отрезает «вперёд».
+        h.visit(search("b", 0));
+        assert_eq!(h.step(false), None);
+        assert_eq!(h.step(true), Some(Page::Wave));
+    }
+
+    #[test]
+    fn reopening_same_page_does_not_grow_history() {
+        let mut h = History::default();
+        h.visit(Page::Liked);
+        h.visit(search("a", 0));
+        h.visit(search("a", 0));
+        assert_eq!(h.step(true), Some(Page::Liked));
+        assert_eq!(h.step(true), None);
+    }
+
+    #[test]
+    fn search_tab_is_kept() {
+        let mut h = History::default();
+        h.visit(search("a", 0));
+        if let Some(Page::Search { tab, .. }) = &mut h.current {
+            *tab = 1;
+        }
+        h.visit(Page::Liked);
+        assert_eq!(h.step(true), Some(search("a", 1)));
+    }
+
+    #[test]
+    fn history_is_bounded() {
+        let mut h = History::default();
+        for i in 0..200 {
+            h.visit(search(&i.to_string(), 0));
+        }
+        assert_eq!(h.back.len(), super::HISTORY_MAX);
+    }
+}
+
+// ---------------------------------------------------------------- «Для вас и Тренды»
+
+/// До какой стороны (в логических пикселях) ужимать обложку карточки. Карточки
+/// тянутся под ширину полки (Shelf в app.slint): обычно 140–180 px, на узком окне
+/// бывают и шире — тогда картинка чуть мягче, зато память не растёт.
+const CARD_PX: f32 = 176.0;
+/// Сколько держать загруженную страницу, прежде чем спросить сервер заново.
+const LANDING_TTL: Duration = Duration::from_secs(10 * 60);
+/// Сколько полок или обложек качать одновременно.
+const LANDING_PARALLEL: usize = 6;
+
+fn show_landing(ctx: &CtxRef, tab: i32) {
+    let Some((api, _)) = api_of(ctx) else { return };
+    let vg = begin_view(ctx, "Для вас и Тренды".into(), NAV_LANDING, false, None);
+    ctx.state.lock().unwrap().landing_tab = tab;
+    ui_do(ctx, move |ui| {
+        ui.set_landing_mode(true);
+        ui.set_landing_tab(tab);
+    });
+    let c = ctx.clone();
+    thread::spawn(move || {
+        let stale = || c.state.lock().unwrap().view_gen != vg;
+
+        // Скелет: из памяти, если свежий, иначе с сервера.
+        let cached = {
+            let mut s = c.state.lock().unwrap();
+            if s.landing.as_ref().is_some_and(|l| l.at.elapsed() > LANDING_TTL) {
+                s.landing = None;
+            }
+            s.landing.as_ref().map(|l| l.tabs.clone())
+        };
+        let tabs = match cached {
+            Some(t) => t,
+            None => match api.landing() {
+                Ok(t) => {
+                    c.state.lock().unwrap().landing =
+                        Some(LandingCache { at: Instant::now(), tabs: t.clone(), shelves: vec![None; t.len()] });
+                    t
+                }
+                Err(e) => {
+                    if !stale() {
+                        set_status(&c, format!("Ошибка: {e:#}"));
+                    }
+                    return;
+                }
+            },
+        };
+        if stale() {
+            return;
+        }
+        if tabs.is_empty() {
+            return set_status(&c, "Здесь пока пусто".into());
+        }
+        let tab = (tab.max(0) as usize).min(tabs.len() - 1);
+        let titles: Vec<String> = tabs.iter().map(|t| t.title.clone()).collect();
+        ui_do(&c, move |ui| {
+            let titles: Vec<slint::SharedString> = titles.into_iter().map(Into::into).collect();
+            ui.set_landing_tabs(ModelRc::new(VecModel::from(titles)));
+            ui.set_landing_tab(tab as i32);
+        });
+
+        // Полки вкладки: из памяти или все разом, по LANDING_PARALLEL запросов.
+        let cached = c.state.lock().unwrap().landing.as_ref().and_then(|l| l.shelves.get(tab).cloned().flatten());
+        let shelves = match cached {
+            Some(s) => s,
+            None => {
+                let refs = &tabs[tab].shelves;
+                let mut got: Vec<Option<api::Shelf>> = Vec::with_capacity(refs.len());
+                for chunk in refs.chunks(LANDING_PARALLEL) {
+                    if stale() {
+                        return;
+                    }
+                    thread::scope(|sc| {
+                        let hs: Vec<_> = chunk.iter().map(|r| sc.spawn(|| api.landing_shelf(r).ok())).collect();
+                        got.extend(hs.into_iter().map(|h| h.join().ok().flatten()));
+                    });
+                }
+                if got.iter().all(Option::is_none) {
+                    if !stale() {
+                        set_status(&c, "Не удалось загрузить подборки".into());
+                    }
+                    return;
+                }
+                let shelves: Vec<(api::ShelfRef, api::Shelf)> = refs
+                    .iter()
+                    .zip(got)
+                    .filter_map(|(r, sh)| sh.filter(|sh| !sh.is_empty()).map(|sh| (r.clone(), sh)))
+                    .collect();
+                let mut s = c.state.lock().unwrap();
+                if let Some(slot) = s.landing.as_mut().and_then(|l| l.shelves.get_mut(tab)) {
+                    *slot = Some(shelves.clone());
+                }
+                shelves
+            }
+        };
+
+        let liked = {
+            let mut s = c.state.lock().unwrap();
+            if s.view_gen != vg {
+                return;
+            }
+            s.landing_shown = shelves.iter().map(|(_, sh)| sh.clone()).collect();
+            s.liked.clone()
+        };
+        let api2 = api.clone();
+        let c2 = c.clone();
+        ui_do(&c, move |ui| {
+            let mut covers = Vec::new();
+            let items: Vec<ShelfItem> = shelves
+                .into_iter()
+                .enumerate()
+                .map(|(i, (r, sh))| {
+                    let cards: Vec<EntityItem> = sh
+                        .cards
+                        .into_iter()
+                        .enumerate()
+                        .map(|(j, e)| {
+                            if let Some(u) = e.cover_uri {
+                                covers.push(CoverJob { shelf: i, item: j, uri: u, track: false });
+                            }
+                            EntityItem {
+                                title: e.title.into(),
+                                subtitle: e.subtitle.into(),
+                                round: matches!(e.kind, api::PinKind::Artist(_)),
+                                cover: Image::default(),
+                            }
+                        })
+                        .collect();
+                    let tracks: Vec<TrackItem> = to_items(&sh.tracks, &liked)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(j, t)| {
+                            if !t.cover_uri.is_empty() {
+                                covers.push(CoverJob { shelf: i, item: j, uri: t.cover_uri.clone(), track: true });
+                            }
+                            TrackItem {
+                                id: t.id.into(),
+                                title: t.title.into(),
+                                artists: t.artists.into(),
+                                duration: t.duration.into(),
+                                available: t.available,
+                                cover_uri: t.cover_uri.into(),
+                                cover: Image::default(),
+                                liked: t.liked,
+                                artist_links: artist_links(&t.artist_refs),
+                            }
+                        })
+                        .collect();
+                    ShelfItem {
+                        title: r.title.into(),
+                        subtitle: r.description.into(),
+                        cards: ModelRc::new(VecModel::from(cards)),
+                        tracks: ModelRc::new(VecModel::from(tracks)),
+                        has_playlist: sh.playlist.is_some(),
+                    }
+                })
+                .collect();
+            ui.set_shelves(ModelRc::new(VecModel::from(items)));
+            ui.set_status("".into());
+            let side = (CARD_PX * ui.window().scale_factor()).ceil() as u32;
+            load_card_covers(c2, api2, vg, side, covers);
+        });
+    });
+}
+
+/// Обложка для полки: карточки или строки треков («Премьера»).
+struct CoverJob {
+    shelf: usize,
+    item: usize,
+    uri: String,
+    /// Строка трека — маленькая миниатюра (как в списке треков), а не обложка карточки.
+    track: bool,
+}
+
+/// Обложки полок: сначала первые элементы каждой полки (их видно сразу),
+/// потом остальные. Уход со страницы (новое поколение списка) прекращает загрузку.
+fn load_card_covers(ctx: CtxRef, api: Arc<Api>, vg: u64, side: u32, mut covers: Vec<CoverJob>) {
+    covers.sort_by_key(|j| (j.item >= 6, j.shelf, j.item));
+    thread::spawn(move || {
+        let queue = Mutex::new(covers.into_iter());
+        let stale = || ctx.state.lock().unwrap().view_gen != vg;
+        thread::scope(|sc| {
+            for _ in 0..LANDING_PARALLEL {
+                sc.spawn(|| loop {
+                    let Some(job) = queue.lock().unwrap().next() else { return };
+                    if stale() {
+                        return;
+                    }
+                    let px = if job.track {
+                        covers::fetch_thumb(&api, &job.uri, &stale)
+                    } else {
+                        covers::fetch_card(&api, &job.uri, side, &stale)
+                    };
+                    let Some(px) = px else { continue };
+                    let c = ctx.clone();
+                    let (i, j, track) = (job.shelf, job.item, job.track);
+                    ui_do(&ctx, move |ui| {
+                        if c.state.lock().unwrap().view_gen != vg {
+                            return;
+                        }
+                        let Some(shelf) = ui.get_shelves().row_data(i) else { return };
+                        if track {
+                            if let Some(mut row) = shelf.tracks.row_data(j) {
+                                row.cover = Image::from_rgba8(px);
+                                shelf.tracks.set_row_data(j, row);
+                            }
+                        } else if let Some(mut card) = shelf.cards.row_data(j) {
+                            card.cover = Image::from_rgba8(px);
+                            shelf.cards.set_row_data(j, card);
+                        }
+                    });
+                });
+            }
+        });
+    });
+}
+
+/// Переключение вкладки «Для вас» / «Тренды»: та же страница в истории, другая вкладка.
+fn choose_landing_tab(ctx: &CtxRef, tab: i32) {
+    {
+        let mut s = ctx.state.lock().unwrap();
+        s.landing_tab = tab;
+        if let Some(Page::Landing { tab: t }) = &mut s.history.current {
+            *t = tab;
+        }
+    }
+    show_landing(ctx, tab);
+}
+
+fn open_card(ctx: &CtxRef, shelf: usize, card: usize) {
+    let e = ctx.state.lock().unwrap().landing_shown.get(shelf).and_then(|s| s.cards.get(card)).cloned();
+    if let Some(e) = e {
+        visit(ctx, Page::Entity { kind: e.kind, title: e.title, nav: NAV_NONE });
+    }
+}
+
+/// Клик по заголовку полки-списка («Премьера») — открыть её плейлист целиком.
+fn open_shelf_playlist(ctx: &CtxRef, shelf: usize) {
+    let e = ctx.state.lock().unwrap().landing_shown.get(shelf).and_then(|s| s.playlist.clone());
+    if let Some(e) = e {
+        visit(ctx, Page::Entity { kind: e.kind, title: e.title, nav: NAV_NONE });
+    }
+}
+
+/// Клик по треку полки: очередь — треки этой полки (как запуск обычного списка).
+/// Клик по уже играющему треку — пауза/продолжение.
+fn play_shelf_track(ctx: &CtxRef, shelf: usize, idx: usize) {
+    let (queue, is_current) = {
+        let s = ctx.state.lock().unwrap();
+        let Some(tracks) = s.landing_shown.get(shelf).map(|sh| sh.tracks.clone()) else { return };
+        let Some(t) = tracks.get(idx) else { return };
+        let cur = s.current.and_then(|c| s.queue.get(c));
+        let is_current = cur.is_some_and(|q| q.id == t.id);
+        (tracks, is_current)
+    };
+    if is_current {
+        return toggle(ctx);
+    }
+    {
+        let mut s = ctx.state.lock().unwrap();
+        s.wave_batch = None; // запуск обычного списка выключает волну
+        s.wave_resume = false;
+    }
+    play_at(ctx, Some(queue), idx);
 }
 
 // ---------------------------------------------------------------- поиск
 
-fn search(ctx: &CtxRef, q: String) {
-    let q = q.trim().to_string();
-    if q.is_empty() {
-        return;
-    }
+/// Поиск; `tab` — вкладка, которую открыть по готовности (при возврате из истории).
+fn search(ctx: &CtxRef, q: String, tab: i32) {
     let Some((api, _)) = api_of(ctx) else { return };
     let vg = begin_view(ctx, format!("Поиск: {q}"), NAV_SEARCH, false, None);
     let c = ctx.clone();
@@ -1343,6 +1937,7 @@ fn search(ctx: &CtxRef, q: String) {
         set_list(&c, rows);
         ui_do(&c, move |ui| {
             ui.set_search_mode(true);
+            ui.set_search_tab(tab);
             ui.set_found_artists(ModelRc::new(VecModel::from(artists.into_iter().map(EntityRow::into_item).collect::<Vec<_>>())));
             ui.set_found_albums(ModelRc::new(VecModel::from(albums.into_iter().map(EntityRow::into_item).collect::<Vec<_>>())));
             ui.set_found_counts(ModelRc::new(VecModel::from(vec![0, na as i32, nb as i32])));
@@ -1399,7 +1994,7 @@ fn open_found(ctx: &CtxRef, tab: i32, i: usize) {
         }
     };
     if let Some(e) = e {
-        open_entity(ctx, e.kind, e.title, NAV_NONE);
+        visit(ctx, Page::Entity { kind: e.kind, title: e.title, nav: NAV_NONE });
     }
 }
 
@@ -1467,7 +2062,7 @@ fn show_pins(ctx: &CtxRef) {
 
 fn open_pin(ctx: &CtxRef, i: usize) {
     let Some(p) = ctx.state.lock().unwrap().pins.get(i).cloned() else { return };
-    open_entity(ctx, p.kind, p.title, NAV_PIN_BASE + i as i32);
+    visit(ctx, Page::Entity { kind: p.kind, title: p.title, nav: NAV_PIN_BASE + i as i32 });
 }
 
 /// Закрепить/открепить то, что сейчас открыто. Сразу в UI, при ошибке — откат.
@@ -1645,6 +2240,7 @@ fn play_at_from(ctx: &CtxRef, queue: Option<Vec<Track>>, idx: usize, start: f32)
 
     let (id, title, artists, dur) =
         (track.id.clone(), track.title.clone(), track.artists.clone(), track.duration_ms);
+    let (artist_id, artist_first) = first_artist(&track);
     let cover_big = track.cover_uri.as_deref().map(|u| api::cover_url(u, "400x400"));
     ui_do(ctx, move |ui| {
         media::metadata(&title, &artists, cover_big.as_deref(), dur as f32 / 1000.0);
@@ -1652,6 +2248,8 @@ fn play_at_from(ctx: &CtxRef, queue: Option<Vec<Track>>, idx: usize, start: f32)
         ui.set_now_liked(now_liked);
         ui.set_now_title(title.into());
         ui.set_now_artist(artists.into());
+        ui.set_now_artist_id(artist_id.into());
+        ui.set_now_artist_first(artist_first.into());
         ui.set_now_cover(Image::default());
         ui.set_loading(true);
         ui.set_status("".into());

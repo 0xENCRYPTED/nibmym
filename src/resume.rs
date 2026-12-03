@@ -97,6 +97,7 @@ pub(crate) fn track_to_json(t: &Track) -> Value {
         "id": t.id,
         "title": t.title,
         "artists": t.artists,
+        "artistRefs": t.artist_refs.iter().map(|(id, name)| json!([id, name])).collect::<Vec<_>>(),
         "dur": t.duration_ms,
         "cover": t.cover_uri,
         "available": t.available,
@@ -104,10 +105,21 @@ pub(crate) fn track_to_json(t: &Track) -> Value {
 }
 
 pub(crate) fn track_from_json(v: &Value) -> Option<Track> {
+    // В файлах от старых версий artistRefs нет — тогда имена просто не кликабельны,
+    // пока список не обновится с сервера.
+    let artist_refs = v["artistRefs"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| Some((r[0].as_u64()?, r[1].as_str()?.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
     Some(Track {
         id: v["id"].as_str()?.to_string(),
         title: v["title"].as_str().unwrap_or("").to_string(),
         artists: v["artists"].as_str().unwrap_or("").to_string(),
+        artist_refs,
         duration_ms: v["dur"].as_u64().unwrap_or(0),
         cover_uri: v["cover"].as_str().map(str::to_string),
         available: v["available"].as_bool().unwrap_or(true),
@@ -122,7 +134,8 @@ mod tests {
         Track {
             id: id.into(),
             title: format!("T{id}"),
-            artists: "A".into(),
+            artists: "A, B".into(),
+            artist_refs: vec![(7, "A".into()), (8, "B".into())],
             duration_ms: 123_000,
             cover_uri: Some("avatars/%%".into()),
             available: true,
@@ -133,7 +146,18 @@ mod tests {
     fn track_json_roundtrip() {
         let a = t("42:7");
         let b = track_from_json(&track_to_json(&a)).unwrap();
-        assert_eq!((a.id, a.title, a.artists, a.duration_ms, a.cover_uri), (b.id, b.title, b.artists, b.duration_ms, b.cover_uri));
+        assert_eq!(
+            (a.id, a.title, a.artists, a.artist_refs, a.duration_ms, a.cover_uri),
+            (b.id, b.title, b.artists, b.artist_refs, b.duration_ms, b.cover_uri)
+        );
+    }
+
+    #[test]
+    fn old_json_without_artist_refs_still_loads() {
+        let v = json!({ "id": "1:2", "title": "x", "artists": "A", "dur": 1000 });
+        let t = track_from_json(&v).unwrap();
+        assert!(t.artist_refs.is_empty());
+        assert_eq!(t.artists, "A");
     }
 
     #[test]

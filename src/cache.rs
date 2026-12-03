@@ -58,7 +58,10 @@ pub fn clear_liked() {
 
 /// Совпадают ли списки по составу и порядку (тогда обновлять экран не нужно).
 pub fn same_tracks(a: &[Track], b: &[Track]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.id == y.id && x.title == y.title)
+    // artist_refs тоже сравниваем: в кэше от старой версии их нет, и список надо
+    // перерисовать, чтобы имена артистов стали кликабельными.
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| x.id == y.id && x.title == y.title && x.artist_refs == y.artist_refs)
 }
 
 // ------------------------------------------------------------ миниатюры
@@ -115,6 +118,7 @@ mod tests {
             id: id.into(),
             title: title.into(),
             artists: String::new(),
+            artist_refs: Vec::new(),
             duration_ms: 0,
             cover_uri: None,
             available: true,
